@@ -22,7 +22,7 @@ async function requestSpeech({ server, token, speed }, text, signal) {
   if (token) headers.Authorization = 'Bearer ' + token;
   let response;
   try {
-    response = await fetch(server + '/tts', { method: 'POST', headers, body: JSON.stringify({ text, speed }), signal });
+    response = await fetch(server + '/tts', { method: 'POST', headers, body: JSON.stringify({ text, speed, format: 'mp3' }), signal });
   } catch (error) {
     if (error.name === 'AbortError') throw error;
     throw new Error('the speech server is not answering');

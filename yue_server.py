@@ -24,6 +24,8 @@ from yue_tts import YueTTS, add_model_args
 
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
+SEND_TIMEOUT = 300  # seconds for sending one clip, connections can be slow
+FORMATS = {'wav': 'audio/wav', 'mp3': 'audio/mpeg'}
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yue_page.html')
 EXTENSION = os.path.join(os.path.dirname(PAGE), 'extension')
 PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; "
@@ -114,13 +116,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(413, b'body is empty or too large')
             request = json.loads(self.rfile.read(length))
             text, speed, seed = request['text'], float(request.get('speed', 1.0)), int(request.get('seed', 0))
-            request_id = request.get('id')
+            request_id, audio_format = request.get('id'), request.get('format', 'wav')
             if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0:
+                raise ValueError
+            if audio_format not in FORMATS:
                 raise ValueError
             if request_id is not None and not re.fullmatch('[0-9A-Za-z-]{1,64}', request_id):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
-            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0}')
+            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0, "format": "wav" or "mp3"}')
         try:
             # one sentence at a time, the card has memory for one
             with self.lock:
@@ -134,9 +138,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, b'synthesis failed, see the server log')
         if len(speech) == 0:
             return self.reply(400, b'nothing to say')
-        wav = io.BytesIO()
-        soundfile.write(wav, speech, self.tts.sample_rate, format='WAV')
-        self.reply(200, wav.getvalue(), 'audio/wav')
+        clip = io.BytesIO()
+        soundfile.write(clip, speech, self.tts.sample_rate, format=audio_format.upper())
+        self.connection.settimeout(SEND_TIMEOUT)
+        self.reply(200, clip.getvalue(), FORMATS[audio_format])
 
 
 def check_access(host, token):

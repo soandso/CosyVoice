@@ -56,6 +56,13 @@ def test_returns_wav(url):
     assert status == 200 and body[:4] == b'RIFF'
 
 
+def test_returns_mp3(url):
+    status, body = post(url, json.dumps({'text': '你好', 'format': 'mp3'}))
+    assert status == 200 and (body[:3] == b'ID3' or body[0] == 0xff)
+    assert post(url, json.dumps({'text': '你好', 'format': 'exe'}))[0] == 400
+    assert post(url, json.dumps({'text': '你好', 'format': []}))[0] == 400
+
+
 @pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}',
                                   '{"text": "a", "id": 1}', '{"text": "a", "id": "a/b"}'])
 def test_rejects_bad_body(url, body):
