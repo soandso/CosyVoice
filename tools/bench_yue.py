@@ -52,7 +52,7 @@ def main():
     small, copied = torch.ones(64, 64, device=device), torch.ones(16 * 1024 * 1024)
     for dtype in [torch.float32, torch.float16] if device.type != 'cpu' else [torch.float32]:
         big = torch.ones(2048, 2048, device=device, dtype=dtype)
-        print('matmul {}: {:.0f} GFLOPS'.format(dtype, 10 * 2 * 2048 ** 3 / best(lambda: [big @ big for _ in range(10)]) / 1e9))
+        print('matmul {}: {:.0f} GFLOPS'.format(dtype, 10 * 2 * 2048 ** 3 / best(lambda big=big: [big @ big for _ in range(10)]) / 1e9))
     print('small operation: {:.1f} us'.format(best(lambda: [small + 1 for _ in range(1000)]) * 1000))
     print('copy to device: {:.1f} GB/s'.format(copied.numel() * 4 / best(lambda: copied.to(device)) / 1e9))
     print('read one value back: {:.1f} us'.format(best(lambda: [small[0, 0].item() for _ in range(200)]) * 5000))
@@ -91,9 +91,9 @@ def main():
                     print('llm  {:18} first token {:7.0f} ms, then {:7.1f} ms per token (slowest {:.0f} ms)'.format(
                         name, times[0] * 1000, sum(times[1:]) / len(times[1:]) * 1000, max(times[1:]) * 1000))
                 for name, length in [('first run', args.tokens), ('same length again', args.tokens), ('new length', args.tokens + 2)]:
-                    seconds, mel = timed(lambda: flow(length))
+                    seconds, mel = timed(lambda length=length: flow(length))
                     with torch.autocast(device.type, enabled=False):
-                        hift_seconds, _ = timed(lambda: model.hift.inference(speech_feat=mel.float()))
+                        hift_seconds, _ = timed(lambda mel=mel: model.hift.inference(speech_feat=mel.float()))
                     print('flow {:18} {:7.2f} s    vocoder {:7.2f} s    for {:.1f} s of speech'.format(name, seconds, hift_seconds, length / 25), flush=True)
 
 
