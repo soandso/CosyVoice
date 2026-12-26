@@ -46,8 +46,13 @@ If it is slow, `python tools/bench_yue.py` times each stage and compares the set
 
 PyTorch starts about 1,000 small operations for each speech token, and there are 25 tokens in a second of speech. On the A380 above, one small operation took about 0.36 ms, which accounts for most of the delay. OpenVINO compiles the language model and the flow stage into one graph each, which should avoid that cost.
 
+Use a separate environment. The Intel build of PyTorch brings its own OpenCL files, and OpenVINO crashed next to them on the A380's computer.
+
 ```sh
-pip install openvino==2026.5.1
+python3.11 -m venv .venv-openvino
+source .venv-openvino/bin/activate
+pip install "setuptools<80" wheel "numpy==1.26.4" cython
+pip install --no-build-isolation -r requirements-openvino.txt
 python yue_tts.py --device cpu --openvino CPU --text '今日天氣好好' --prompt-wav my_voice.wav
 ```
 

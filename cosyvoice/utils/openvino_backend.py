@@ -123,10 +123,16 @@ class OpenVINOEstimator(torch.nn.Module):
 
 def use_openvino(model, cache_dir, device):
     """Replace the two heavy stages of a loaded CosyVoice2Model. device is an OpenVINO name such as CPU or GPU."""
+    if not device.startswith('CPU') and torch.version.xpu:
+        # NOTE that build brings its own OpenCL files, next to the system's they are the suspected cause of a crash on an A380
+        raise RuntimeError('--openvino {} needs an environment with the cpu build of torch, see docs/intel_arc.md'.format(device))
     ov = _import_openvino()
     core = ov.Core()
-    if device.split('.')[0] not in [i.split('.')[0] for i in core.available_devices]:
-        raise RuntimeError('openvino sees no {} device, only {}'.format(device, core.available_devices))
+    # NOTE do not list the devices, that loads the gpu driver even when only the cpu is wanted
+    try:
+        logging.info('openvino uses {}'.format(core.get_property(device, 'FULL_DEVICE_NAME')))
+    except RuntimeError as e:
+        raise RuntimeError('openvino cannot use device {}'.format(device)) from e
     os.makedirs(cache_dir, exist_ok=True)
     parts = [('llm', _convert_llm, model.llm), ('flow', _convert_flow, model.flow.decoder.estimator)]
     # NOTE compiled gpu kernels are kept here too, so only the first start is slow
