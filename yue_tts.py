@@ -39,6 +39,47 @@ def trim_silence(speech, sample_rate, pad=0.15):
     return speech[max(0, start - pad): end + pad]
 
 
+class Progress:
+    """Estimates how much of a text is spoken. Another thread may call value() while speak() runs."""
+    TOKENS_PER_CHARACTER = 6
+    FLOW_STEPS = 10
+
+    def __init__(self, model):
+        self.model, self.llm_share = model, 0.5
+        self.start([])
+        model.flow.decoder.estimator.register_forward_pre_hook(self.on_flow_step)
+
+    def start(self, pieces):
+        self.lengths, self.done = [max(len(i), 1) for i in pieces], 0
+        self.start_piece()
+
+    def start_piece(self):
+        self.steps, self.started, self.flow_started = 0, time.time(), None
+
+    def on_flow_step(self, *_):
+        self.flow_started = self.flow_started or time.time()
+        self.steps += 1
+
+    def finish_piece(self):
+        if self.flow_started:
+            # the balance between the stages differs a lot between devices, so learn it from the last piece
+            self.llm_share = (self.flow_started - self.started) / max(time.time() - self.started, 1e-3)
+        self.done += 1
+        self.start_piece()
+
+    def value(self):
+        lengths, done = self.lengths, self.done
+        if done >= len(lengths):
+            return 1.0 if lengths else 0.0
+        if self.steps:
+            piece = self.llm_share + (1 - self.llm_share) * min((self.steps - 1) / self.FLOW_STEPS, 1)
+        else:
+            # NOTE the number of speech tokens is not known in advance, so stop short of the end of the stage
+            tokens = sum(len(i) for i in list(self.model.tts_speech_token_dict.values()))
+            piece = self.llm_share * min(tokens / (self.TOKENS_PER_CHARACTER * lengths[done]), 0.95)
+        return (sum(lengths[:done]) + piece * lengths[done]) / sum(lengths)
+
+
 class YueTTS:
     def __init__(self, args):
         if args.device:
@@ -67,6 +108,7 @@ class YueTTS:
             weights = [os.stat(os.path.join(model_dir, name)) for name in ['llm.pt', 'flow.pt']]
             name = '-'.join('{}-{}'.format(i.st_size, int(i.st_mtime)) for i in weights)
             use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino)
+        self.progress = Progress(self.cosyvoice.model)
 
     def speak(self, text, speed=1.0, seed=0):
         """Return mono float32 samples, empty if there is nothing to say."""
@@ -75,9 +117,13 @@ class YueTTS:
         if not self.args.keep_simplified:
             from opencc import OpenCC
             text = OpenCC('s2t').convert(text)
+        self.progress.start(list(self.cosyvoice.frontend.text_normalize(text, split=True)))
         set_all_random_seed(seed)
         outputs = self.cosyvoice.inference_instruct2(text, format_instruct(self.args.instruct), self.args.prompt_wav, speed=speed)
-        chunks = [trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate) for i in outputs]
+        chunks = []
+        for i in outputs:
+            chunks.append(trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate))
+            self.progress.finish_piece()
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
 

@@ -4,6 +4,7 @@ python yue_server.py --prompt-wav my_voice.wav
 curl -H 'Content-Type: application/json' -d '{"text": "你好"}' http://127.0.0.1:50050/tts -o out.wav
 
 Open http://127.0.0.1:50050 in a browser for a page to type into.
+Add "id": "abc" to the request to follow it at /progress/abc.
 To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send "Authorization: Bearer <token>".
 """
 import argparse
@@ -13,6 +14,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +30,7 @@ PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsaf
 
 class Handler(BaseHTTPRequestHandler):
     tts, token, lock = None, '', threading.Lock()
+    current = None  # id of the request being spoken
     timeout = 30  # seconds a client may stall while sending its request
 
     def reply(self, status, body, content_type='text/plain; charset=utf-8'):
@@ -50,22 +53,40 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get('Host', '').rsplit(':', 1)[0]
         return host == 'localhost' or (host.startswith('127.') and host.replace('.', '').isdigit())
 
+    def refused(self):
+        if not self.authorized():
+            self.reply(401, b'missing or wrong token')
+        elif not self.token and not self.local_name():
+            self.reply(403, b'use 127.0.0.1 or localhost')
+        else:
+            return False
+        return True
+
+    def log_request(self, code='-', size='-'):
+        # clients ask for progress about once a second, keep that out of the log
+        if not self.path.startswith('/progress/'):
+            super().log_request(code, size)
+
     def do_GET(self):
         if self.path == '/':
             with open(PAGE, 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
         if self.path == '/health':
             return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token)}).encode(), 'application/json')
+        if self.path.startswith('/progress/'):
+            if self.refused():
+                return None
+            working = self.path[len('/progress/'):] == Handler.current
+            body = {'state': 'working', 'progress': round(self.tts.progress.value(), 3)} if working else {'state': 'waiting', 'progress': 0}
+            return self.reply(200, json.dumps(body).encode(), 'application/json')
         self.reply(404, b'not found')
 
     def do_POST(self):
         import soundfile
         if self.path != '/tts':
             return self.reply(404, b'not found')
-        if not self.authorized():
-            return self.reply(401, b'missing or wrong token')
-        if not self.token and not self.local_name():
-            return self.reply(403, b'use 127.0.0.1 or localhost')
+        if self.refused():
+            return None
         # NOTE a web page cannot send this type to another origin without asking first, so sites you visit cannot use the server
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'send application/json')
@@ -75,14 +96,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(413, b'body is empty or too large')
             request = json.loads(self.rfile.read(length))
             text, speed, seed = request['text'], float(request.get('speed', 1.0)), int(request.get('seed', 0))
+            request_id = request.get('id')
             if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0:
+                raise ValueError
+            if request_id is not None and not re.fullmatch('[0-9A-Za-z-]{1,64}', request_id):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0}')
         try:
             # one sentence at a time, the card has memory for one
             with self.lock:
-                speech = self.tts.speak(text, speed, seed)
+                Handler.current = request_id
+                try:
+                    speech = self.tts.speak(text, speed, seed)
+                finally:
+                    Handler.current = None
         except Exception:
             logging.exception('synthesis failed')
             return self.reply(500, b'synthesis failed, see the server log')

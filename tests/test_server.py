@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import threading
+import types
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -15,8 +16,15 @@ from yue_server import Handler, check_access
 
 class FakeTTS:
     sample_rate = 24000
+    progress = types.SimpleNamespace(value=lambda: 0.42)
+
+    def __init__(self):
+        self.started, self.finish = threading.Event(), threading.Event()
 
     def speak(self, text, speed, seed):
+        if text == 'slow':
+            self.started.set()
+            assert self.finish.wait(10)
         if text == 'boom':
             raise RuntimeError
         return np.zeros(2400, dtype=np.float32)
@@ -46,7 +54,8 @@ def test_returns_wav(url):
     assert status == 200 and body[:4] == b'RIFF'
 
 
-@pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}'])
+@pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}',
+                                 '{"text": "a", "id": 1}', '{"text": "a", "id": "a/b"}'])
 def test_rejects_bad_body(url, body):
     assert post(url, body)[0] in (400, 413)
 
@@ -75,8 +84,8 @@ def test_network_needs_token():
     assert check_access('0.0.0.0', 'a' * 32) is None
 
 
-def get(url):
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url) as response:
+def get(url, **headers):
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(url, headers=headers)) as response:
         return response.headers, response.read()
 
 
@@ -96,3 +105,43 @@ def test_rejects_foreign_host_without_token(url, monkeypatch):
     assert post(url, body, Host='localhost:50050')[0] == 200
     monkeypatch.setattr(Handler, 'token', 'a' * 32)
     assert post(url, body, Host='tts.lan', Authorization='Bearer ' + 'a' * 32)[0] == 200
+
+
+def test_progress(url, monkeypatch):
+    progress, auth = url[:-len('tts')] + 'progress/', {'Authorization': 'Bearer ' + 'a' * 32}
+    monkeypatch.setattr(Handler, 'token', 'a' * 32)
+    worker = threading.Thread(target=post, args=(url, '{"text": "slow", "id": "one"}'), kwargs=auth)
+    worker.start()
+    try:
+        assert Handler.tts.started.wait(10)
+        assert json.loads(get(progress + 'one', **auth)[1]) == {'state': 'working', 'progress': 0.42}
+        assert json.loads(get(progress + 'two', **auth)[1])['state'] == 'waiting'
+        with pytest.raises(urllib.error.HTTPError) as error:
+            get(progress + 'one')
+        assert error.value.code == 401
+    finally:
+        Handler.tts.finish.set()
+        worker.join()
+    assert json.loads(get(progress + 'one', **auth)[1])['state'] == 'waiting'
+
+
+def test_progress_estimate():
+    from yue_tts import Progress
+    hooks = []
+    estimator = types.SimpleNamespace(register_forward_pre_hook=hooks.append)
+    model = types.SimpleNamespace(tts_speech_token_dict={}, flow=types.SimpleNamespace(decoder=types.SimpleNamespace(estimator=estimator)))
+    progress = Progress(model)
+    seen = [progress.value()]
+    progress.start(['一二三', '四五六'])
+    for _ in range(2):
+        model.tts_speech_token_dict = {'a': []}
+        for _ in range(30):
+            model.tts_speech_token_dict['a'].append(1)
+            seen.append(progress.value())
+        for _ in range(10):
+            hooks[0](None, None)
+            seen.append(progress.value())
+        model.tts_speech_token_dict = {}
+        progress.finish_piece()
+        seen.append(progress.value())
+    assert seen[0] == 0 and seen == sorted(seen) and seen[-1] == 1 and max(seen[:-1]) < 1
