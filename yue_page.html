@@ -95,7 +95,7 @@ $('form').addEventListener('submit', async e => {
   $('speak').disabled = true;
   const start = Date.now(), seconds = () => Math.round((Date.now() - start) / 1000);
   const id = newId(), bar = $('bar');
-  let state = 'Making speech…', shown = 0, busy = false;
+  let state = 'Making speech…', shown = 0, busy = false, started = false, finished = false;
   const headers = token ? { Authorization: 'Bearer ' + token } : {};
   const update = () => say(state + ' ' + (shown ? Math.floor(shown * 100) + '% · ' : '') + seconds() + 's');
   // without a value the bar shows that work goes on, but not how much
@@ -104,13 +104,16 @@ $('form').addEventListener('submit', async e => {
   say(state);
   const timer = setInterval(async () => {
     update();
-    if (busy) return;
+    if (busy || finished) return;
     busy = true;
     try {
       const response = await fetch('progress/' + id, { headers });
-      if (!response.ok || bar.hidden) return;
+      if (!response.ok) return;
       const now = await response.json();
-      state = now.state === 'waiting' ? 'Waiting for the server…' : 'Making speech…';
+      // an answer that arrives after the speech is out of date
+      if (finished) return;
+      started = started || now.state === 'working';
+      state = started ? 'Making speech…' : 'Waiting for the server…';
       // the estimate can step back between sentences, the bar should not
       if (now.progress > shown) bar.value = shown = now.progress;
       update();
@@ -121,6 +124,7 @@ $('form').addEventListener('submit', async e => {
   }, 1000);
   try {
     const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id, text, speed: Number($('speed').value), seed: Number($('seed').value) }) });
+    finished = true;
     clearInterval(timer);
     if (response.ok) {
       if (token) localStorage.setItem('yue-tts-token', token);
@@ -136,6 +140,7 @@ $('form').addEventListener('submit', async e => {
   } catch (error) {
     say('The speech server is not answering.', true);
   } finally {
+    finished = true;
     clearInterval(timer);
     bar.hidden = true;
     $('speak').disabled = false;
