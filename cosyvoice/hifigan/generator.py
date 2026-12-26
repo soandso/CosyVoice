@@ -489,20 +489,27 @@ class HiFTGenerator(nn.Module):
             l.remove_weight_norm()
 
     def _stft(self, x):
+        # NOTE xpu fft support depends on how torch was built, the transform is tiny (n_fft 16) so run it on cpu
+        device = x.device
+        if device.type == 'xpu':
+            x = x.cpu()
         spec = torch.stft(
             x,
             self.istft_params["n_fft"], self.istft_params["hop_len"], self.istft_params["n_fft"], window=self.stft_window.to(x.device),
             return_complex=True)
         spec = torch.view_as_real(spec)  # [B, F, TT, 2]
-        return spec[..., 0], spec[..., 1]
+        return spec[..., 0].to(device), spec[..., 1].to(device)
 
     def _istft(self, magnitude, phase):
+        device = magnitude.device
         magnitude = torch.clip(magnitude, max=1e2)
         real = magnitude * torch.cos(phase)
         img = magnitude * torch.sin(phase)
+        if device.type == 'xpu':
+            real, img = real.cpu(), img.cpu()
         inverse_transform = torch.istft(torch.complex(real, img), self.istft_params["n_fft"], self.istft_params["hop_len"],
-                                        self.istft_params["n_fft"], window=self.stft_window.to(magnitude.device))
-        return inverse_transform
+                                        self.istft_params["n_fft"], window=self.stft_window.to(real.device))
+        return inverse_transform.to(device)
 
     def decode(self, x: torch.Tensor, s: torch.Tensor = torch.zeros(1, 1, 0)) -> torch.Tensor:
         s_stft_real, s_stft_imag = self._stft(s.squeeze(1))
