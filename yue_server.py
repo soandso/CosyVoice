@@ -8,6 +8,7 @@ Add "id": "abc" to the request to follow it at /progress/abc.
 To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send "Authorization: Bearer <token>".
 """
 import argparse
+import gzip
 import hmac
 import io
 import ipaddress
@@ -51,6 +52,11 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, body, content_type='text/plain; charset=utf-8'):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
+        if content_type.startswith('text/html'):
+            self.send_header('Vary', 'Accept-Encoding')
+            if 'gzip' in self.headers.get('Accept-Encoding', ''):
+                body = gzip.compress(body)
+                self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options', 'nosniff')
         if content_type.startswith('text/html'):
@@ -83,7 +89,8 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
     def do_GET(self):
-        if self.path == '/':
+        # a form sent before the page's script has loaded asks for /?
+        if self.path.split('?')[0] == '/':
             with open(PAGE, 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
         if self.path == '/speak-cantonese.zip':

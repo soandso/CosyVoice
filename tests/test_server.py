@@ -1,3 +1,4 @@
+import gzip
 import io
 import json
 import os
@@ -103,6 +104,9 @@ def test_page_and_health(url, monkeypatch):
     headers, body = get(base)
     assert headers.get_content_type() == 'text/html' and "default-src 'none'" in headers['Content-Security-Policy'] and b'<textarea' in body
     assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False}
+    assert get(base + '?')[1] == body
+    headers, packed = get(base, **{'Accept-Encoding': 'gzip, deflate'})
+    assert headers['Content-Encoding'] == 'gzip' and gzip.decompress(packed) == body and len(packed) < len(body) / 2
     monkeypatch.setattr(Handler, 'token', 'a' * 32)
     assert json.loads(get(base + 'health')[1])['token_required'] is True
 
