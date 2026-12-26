@@ -1,3 +1,5 @@
+> **This fork runs CosyVoice2-Yue (Cantonese) on Intel Arc GPUs.** See [docs/intel_arc.md](docs/intel_arc.md).
+
 ![SVG Banners](https://svg-banners.vercel.app/api?type=origin&text1=CosyVoice🤠&text2=Text-to-Speech%20💖%20Large%20Language%20Model&width=800&height=210)
 
 ## 👉🏻 CozyVoice Model 👈🏻

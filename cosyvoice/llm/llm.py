@@ -154,6 +154,9 @@ class TransformerLM(torch.nn.Module):
             sampling: int,
             ignore_eos: bool = True,
     ):
+        if weighted_scores.device.type == 'xpu':
+            # NOTE sampling reads scores back one by one, on xpu a single copy to cpu is cheaper than a sync for each read
+            weighted_scores = weighted_scores.float().cpu()
         if ignore_eos is True:
             weighted_scores[self.speech_token_size] = -float('inf')
         top_ids = self.sampling(weighted_scores, decoded_tokens, sampling)
