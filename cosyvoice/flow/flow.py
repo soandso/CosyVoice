@@ -18,6 +18,7 @@ import torch
 import torch.nn as nn
 from torch.nn import functional as F
 from omegaconf import DictConfig
+from cosyvoice.utils.device import fixed_shapes, round_up
 from cosyvoice.utils.mask import make_pad_mask
 from cosyvoice.utils.onnx import SpeechTokenExtractor, online_feature, onnx_path
 
@@ -250,7 +251,12 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
 
         # concat text and prompt_text
         token, token_len = torch.concat([prompt_token, token], dim=1), prompt_token_len + token_len
-        mask = (~make_pad_mask(token_len)).unsqueeze(-1).to(embedding)
+        # NOTE pad to a few set lengths where new shapes are slow, the padding is masked here and cut off at the end
+        total_len, padded_len = token.shape[1], token.shape[1]
+        if finalize is True and streaming is False and fixed_shapes(token.device):
+            padded_len = round_up(total_len, 64)
+            token = F.pad(token, (0, padded_len - total_len))
+        mask = (~make_pad_mask(token_len, padded_len)).unsqueeze(-1).to(embedding)
         token = self.input_embedding(torch.clamp(token, min=0)) * mask
 
         # text encode
@@ -259,15 +265,16 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         else:
             token, context = token[:, :-self.pre_lookahead_len], token[:, -self.pre_lookahead_len:]
             h, h_lengths = self.encoder(token, token_len, context=context, streaming=streaming)
-        mel_len1, mel_len2 = prompt_feat.shape[1], h.shape[1] - prompt_feat.shape[1]
+        mel_pad = (padded_len - total_len) * self.token_mel_ratio
+        mel_len1, mel_len2 = prompt_feat.shape[1], h.shape[1] - prompt_feat.shape[1] - mel_pad
         h = self.encoder_proj(h)
 
         # get conditions
-        conds = torch.zeros([1, mel_len1 + mel_len2, self.output_size], device=token.device).to(h.dtype)
+        conds = torch.zeros([1, mel_len1 + mel_len2 + mel_pad, self.output_size], device=token.device).to(h.dtype)
         conds[:, :mel_len1] = prompt_feat
         conds = conds.transpose(1, 2)
 
-        mask = (~make_pad_mask(torch.tensor([mel_len1 + mel_len2]))).to(h)
+        mask = (~make_pad_mask(torch.tensor([mel_len1 + mel_len2]), mel_len1 + mel_len2 + mel_pad)).to(h)
         feat, _ = self.decoder(
             mu=h.transpose(1, 2).contiguous(),
             mask=mask.unsqueeze(1),
@@ -276,7 +283,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             n_timesteps=10,
             streaming=streaming
         )
-        feat = feat[:, :, mel_len1:]
+        feat = feat[:, :, mel_len1:mel_len1 + mel_len2]
         assert feat.shape[2] == mel_len2
         return feat.float(), None
 

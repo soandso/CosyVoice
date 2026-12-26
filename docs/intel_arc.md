@@ -40,10 +40,13 @@ python yue_tts.py --text '今日天氣好好，不如出去行下啦。' --promp
 
 The last lines show the speed and peak GPU memory. An `rtf` below 1 is faster than real time. Add `--fp16` if memory is short, and compare the sound, because half precision can change it.
 
+If it is slow, `python tools/bench_yue.py` times each stage and compares the settings.
+
 ## What differs from upstream
 
 - The device is picked in the order cuda, xpu, cpu. Set `COSYVOICE_DEVICE` or `--device` to override it.
 - On xpu, token sampling and the vocoder's small Fourier transform run on the CPU, as do the two ONNX models that read the voice recording.
+- On xpu, the language model decodes with a preallocated cache and the flow stage pads to set lengths, so tensor shapes repeat. Set `COSYVOICE_FIXED_SHAPES=0` to turn this off.
 - TensorRT, vLLM and the JIT files are NVIDIA only and are turned off on other devices.
 - Checkpoints that carry training counters (`epoch`, `step`), as CosyVoice2-Yue does, load. Upstream rejects them.
 - `yue_tts.py` trims long silences that the model sometimes adds at the start or end of a sentence.

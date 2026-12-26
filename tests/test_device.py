@@ -109,6 +109,22 @@ def test_no_float64(configs, monkeypatch):
     assert not mode.bad
 
 
+def test_fixed_shapes_keep_output(configs, monkeypatch):
+    model, x, results = build(configs, monkeypatch, str(GPU)), inputs(), []
+    for value in '01':
+        monkeypatch.setenv('COSYVOICE_FIXED_SHAPES', value)
+        set_all_random_seed(0)
+        tokens = list(model.llm.inference(text=x['text'].to(model.device), text_len=torch.tensor([12]), prompt_text=x['prompt_text'].to(model.device),
+                                          prompt_text_len=torch.tensor([5]), prompt_speech_token=torch.zeros(1, 0, dtype=torch.int32, device=model.device),
+                                          prompt_speech_token_len=torch.tensor([0]), embedding=x['llm_embedding']))
+        results.append((tokens, mel_and_speech(model)[0]))
+    assert len(results[0][0]) > 1 and results[0][1].shape == results[1][1].shape
+    if model.device.type == 'cpu':
+        assert results[0][0] == results[1][0]
+    # frames next to the padding differ a little, the rest must agree
+    assert (results[0][1] - results[1][1]).abs()[:, :, :-10].mean() < 0.05
+
+
 @needs_gpu
 def test_gpu_matches_cpu(configs, monkeypatch):
     reference = mel_and_speech(build(configs, monkeypatch, 'cpu'))

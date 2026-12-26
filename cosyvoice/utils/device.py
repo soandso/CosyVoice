@@ -38,6 +38,16 @@ def get_device():
     return torch.device('cpu')
 
 
+def fixed_shapes(device):
+    """Whether to keep tensor shapes constant. Intel kernels are prepared per shape, so a new shape at each step is slow."""
+    value = os.environ.get('COSYVOICE_FIXED_SHAPES', '').strip()
+    return value == '1' if value else device.type == 'xpu'
+
+
+def round_up(value, step):
+    return -(-value // step) * step
+
+
 def autocast(device, enabled):
     """fp16 autocast on gpu, no-op otherwise."""
     if not enabled or device.type == 'cpu':
