@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speak Cantonese settings</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f5f1; --card: #fff; --ink: #1f2421; --soft: #5d655f; --line: #d5d6cf; --accent: #0b6b50; --on-accent: #fff; --bad: #a32a1c; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161a18; --card: #1f2522; --ink: #ecefeb; --soft: #a3ada6; --line: #39423d; --accent: #63c9a5; --on-accent: #10201a; --bad: #ff9a8a; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1rem; }
+h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
+label { display: block; font-weight: 600; margin: 1.25rem 0 .35rem; }
+input { width: 100%; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .65rem .75rem; }
+input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { font: inherit; font-weight: 600; min-height: 2.75rem; margin-top: 1.5rem; padding: 0 1.5rem; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+.hint { color: var(--soft); font-size: .875rem; margin: .35rem 0 0; }
+#status { min-height: 1.5rem; color: var(--soft); }
+#status.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+<h1>Speak Cantonese</h1>
+<p>Select Chinese text on any page, right-click it, and choose <strong>Speak in Cantonese</strong>. Click the toolbar icon to stop.</p>
+<form id="form">
+  <label for="server">Speech server address</label>
+  <input id="server" type="text" inputmode="url" placeholder="http://127.0.0.1:50050" required>
+  <p class="hint">The text you select is sent to this address and nowhere else.</p>
+  <label for="token">Access token</label>
+  <input id="token" type="password" autocomplete="off">
+  <p class="hint">Leave empty if the server runs on this computer without a token.</p>
+  <label for="speed">Speed: <output id="speed-value" for="speed">1.0</output>×</label>
+  <input id="speed" type="range" min="0.5" max="2" step="0.1" value="1">
+  <button id="save">Save and test</button>
+</form>
+<p id="status" role="status"></p>
+</main>
+<script src="speech.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

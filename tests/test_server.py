@@ -73,3 +73,26 @@ def test_network_needs_token():
     assert check_access('0.0.0.0', 'short')
     assert check_access('::', 'a' * 32)
     assert check_access('0.0.0.0', 'a' * 32) is None
+
+
+def get(url):
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url) as response:
+        return response.headers, response.read()
+
+
+def test_page_and_health(url, monkeypatch):
+    base = url[:-len('tts')]
+    headers, body = get(base)
+    assert headers.get_content_type() == 'text/html' and "default-src 'none'" in headers['Content-Security-Policy'] and b'<textarea' in body
+    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False}
+    monkeypatch.setattr(Handler, 'token', 'a' * 32)
+    assert json.loads(get(base + 'health')[1])['token_required'] is True
+
+
+def test_rejects_foreign_host_without_token(url, monkeypatch):
+    body = '{"text": "a"}'
+    assert post(url, body, Host='evil.example')[0] == 403
+    assert post(url, body, Host='127.evil.example:80')[0] == 403
+    assert post(url, body, Host='localhost:50050')[0] == 200
+    monkeypatch.setattr(Handler, 'token', 'a' * 32)
+    assert post(url, body, Host='tts.lan', Authorization='Bearer ' + 'a' * 32)[0] == 200
