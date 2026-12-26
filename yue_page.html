@@ -24,14 +24,19 @@ input[type=range] { padding: 0; height: 2.75rem; border: 0; background: none; ac
 button { font: inherit; font-weight: 600; min-height: 2.75rem; padding: 0 1.5rem; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 #token-box { margin-bottom: 1.25rem; }
+progress { display: block; width: 100%; height: .75rem; margin-top: 1.25rem; accent-color: var(--accent); }
 #status { min-height: 1.5rem; margin: 1rem 0; color: var(--soft); }
 #status.bad { color: var(--bad); }
 .hint { color: var(--soft); font-size: .875rem; margin: .35rem 0 0; }
 ol { list-style: none; margin: 0; padding: 0; }
-li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin-bottom: .75rem; }
-li p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
-li audio { width: 100%; display: block; }
-li a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
+details { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+summary { font-weight: 600; cursor: pointer; }
+details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
+.button { display: inline-flex; align-items: center; font-weight: 600; min-height: 2.75rem; padding: 0 1.5rem; border-radius: 8px; background: var(--accent); color: var(--on-accent); text-decoration: none; }
+#clips li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin-bottom: .75rem; }
+#clips p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+#clips audio { width: 100%; display: block; }
+#clips a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
 </style>
 </head>
 <body>
@@ -53,13 +58,27 @@ li a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
   </div>
   <p class="hint" id="seed-hint">Change the take number to hear a different reading of the same text.</p>
 </form>
+<progress id="bar" max="1" aria-label="Making speech" hidden></progress>
 <p id="status" role="status"></p>
 <ol id="clips" aria-label="Clips"></ol>
+<details>
+  <summary>Speak text on any web page, with the Chrome extension</summary>
+  <p>Select Chinese text on a page, right-click it, and hear it in Cantonese.</p>
+  <a class="button" href="speak-cantonese.zip" download>Download the extension</a>
+  <ol>
+    <li>Unzip the file and keep the folder. Chrome reads the extension from it. If Chrome warns about the download, choose Keep.</li>
+    <li>Open <code>chrome://extensions</code> in a new tab and turn on <strong>Developer mode</strong>.</li>
+    <li>Choose <strong>Load unpacked</strong> and pick the <code>speak-cantonese</code> folder.</li>
+    <li>On the settings page that opens, this server's address is already filled in. Enter your access token if this server uses one, then press <strong>Save and test</strong>.</li>
+  </ol>
+</details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const say = (message, bad = false) => { $('status').textContent = message; $('status').classList.toggle('bad', bad); };
 const KEEP = 20;
+// crypto.randomUUID is missing on plain http pages
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
 $('token').value = localStorage.getItem('yue-tts-token') || '';
 $('speed').addEventListener('input', () => { $('speed-value').textContent = Number($('speed').value).toFixed(1); });
@@ -90,12 +109,37 @@ $('form').addEventListener('submit', async e => {
   if (!text) return say('Type something to speak first.', true);
   $('speak').disabled = true;
   const start = Date.now(), seconds = () => Math.round((Date.now() - start) / 1000);
-  say('Making speech…');
-  const timer = setInterval(() => say('Making speech… ' + seconds() + 's'), 1000);
+  const id = newId(), bar = $('bar');
+  let state = 'Making speech…', shown = 0, busy = false, started = false, finished = false;
+  const headers = token ? { Authorization: 'Bearer ' + token } : {};
+  const update = () => say(state + ' ' + (shown ? Math.floor(shown * 100) + '% · ' : '') + seconds() + 's');
+  // without a value the bar shows that work goes on, but not how much
+  bar.removeAttribute('value');
+  bar.hidden = false;
+  say(state);
+  const timer = setInterval(async () => {
+    update();
+    if (busy || finished) return;
+    busy = true;
+    try {
+      const response = await fetch('progress/' + id, { headers });
+      if (!response.ok) return;
+      const now = await response.json();
+      // an answer that arrives after the speech is out of date
+      if (finished) return;
+      started = started || now.state === 'working';
+      state = started ? 'Making speech…' : 'Waiting for the server…';
+      // the estimate can step back between sentences, the bar should not
+      if (now.progress > shown) bar.value = shown = now.progress;
+      update();
+    } catch (error) {
+    } finally {
+      busy = false;
+    }
+  }, 1000);
   try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (token) headers.Authorization = 'Bearer ' + token;
-    const response = await fetch('tts', { method: 'POST', headers, body: JSON.stringify({ text, speed: Number($('speed').value), seed: Number($('seed').value) }) });
+    const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id, text, speed: Number($('speed').value), seed: Number($('seed').value) }) });
+    finished = true;
     clearInterval(timer);
     if (response.ok) {
       if (token) localStorage.setItem('yue-tts-token', token);
@@ -111,7 +155,9 @@ $('form').addEventListener('submit', async e => {
   } catch (error) {
     say('The speech server is not answering.', true);
   } finally {
+    finished = true;
     clearInterval(timer);
+    bar.hidden = true;
     $('speak').disabled = false;
   }
 });

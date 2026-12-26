@@ -4,9 +4,10 @@ Speaks selected Chinese text in Cantonese from the right-click menu. It sends th
 
 ## Install
 
-1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Choose **Load unpacked** and pick the `extension` folder of this repo.
-3. On the settings page that opens, enter the server address, plus the token if the server uses one. Press **Save and test** and allow Chrome to reach that address.
+1. Open your speech server's page in Chrome and download the extension at the bottom. That copy has the server's address filled in. Unzip it and keep the folder.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Choose **Load unpacked** and pick the `speak-cantonese` folder. You can also pick the `extension` folder of this repo.
+4. On the settings page that opens, check the server address and enter the token if the server uses one. Press **Save and test** and allow Chrome to reach that address.
 
 ## Use
 

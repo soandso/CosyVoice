@@ -21,11 +21,12 @@ import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
-from transformers import Qwen2ForCausalLM
+from transformers import Qwen2ForCausalLM, StaticCache
 from torch.nn.utils.rnn import pad_sequence, unpad_sequence
 from cosyvoice.utils.common import IGNORE_ID
 from cosyvoice.transformer.label_smoothing_loss import LabelSmoothingLoss
 from cosyvoice.utils.common import th_accuracy
+from cosyvoice.utils.device import fixed_shapes, round_up
 from cosyvoice.utils.file_utils import logging
 from cosyvoice.utils.mask import make_pad_mask
 from cosyvoice.utils.onnx import SpeechTokenExtractor, online_feature, onnx_path
@@ -255,6 +256,20 @@ class Qwen2Encoder(torch.nn.Module):
         xs = outs.hidden_states[-1]
         new_cache = outs.past_key_values
         return xs, new_cache
+
+    def prefill_fixed(self, xs, max_len, step=64):
+        """Start decoding with a preallocated cache, so every later step has the same tensor shapes."""
+        length, padded = xs.shape[1], round_up(xs.shape[1], step)
+        cache = StaticCache(self.model.config, max_batch_size=1, max_cache_len=max(padded, round_up(length + max_len, 512)),
+                            device=xs.device, dtype=torch.float16 if torch.is_autocast_enabled(xs.device.type) else xs.dtype)
+        # NOTE padding entries are never seen: positions after the current one are masked, and get overwritten in turn
+        ys = self.forward_fixed(F.pad(xs, (0, 0, 0, padded - length)), 0, cache)
+        return ys[:, :length], cache
+
+    def forward_fixed(self, xs, offset, cache):
+        # NOTE skip Qwen2ForCausalLM, its text lm_head is large and not used here
+        position = torch.arange(offset, offset + xs.shape[1], device=xs.device)
+        return self.model.model(inputs_embeds=xs, past_key_values=cache, cache_position=position, use_cache=True, return_dict=True).last_hidden_state
 
 
 class Qwen2LM(TransformerLM):
@@ -535,13 +550,30 @@ class Qwen2LM(TransformerLM):
                 time.sleep(0.001)
             with self.lock:
                 self.vllm_output_queue.pop(uuid)
+        elif hasattr(self, 'openvino'):
+            out_tokens = []
+            self.openvino.start()
+            for i in range(max_len):
+                logp = self.openvino.step(lm_input)
+                top_ids = self.sampling_ids(logp.squeeze(dim=0), out_tokens, sampling, ignore_eos=True if i < min_len else False)
+                if top_ids in self.stop_token_ids:
+                    break
+                yield top_ids
+                out_tokens.append(top_ids)
+                lm_input = self.speech_embedding.weight[top_ids].reshape(1, 1, -1)
         else:
             out_tokens = []
             cache = None
+            use_fixed, offset = fixed_shapes(lm_input.device), lm_input.shape[1]
             for i in range(max_len):
-                y_pred, cache = self.llm.forward_one_step(lm_input,
-                                                          masks=torch.tril(torch.ones((1, lm_input.shape[1], lm_input.shape[1]), device=lm_input.device)).to(torch.bool),
-                                                          cache=cache)
+                if use_fixed and i == 0:
+                    y_pred, cache = self.llm.prefill_fixed(lm_input, max_len)
+                elif use_fixed:
+                    y_pred = self.llm.forward_fixed(lm_input, offset + i - 1, cache)
+                else:
+                    y_pred, cache = self.llm.forward_one_step(lm_input,
+                                                              masks=torch.tril(torch.ones((1, lm_input.shape[1], lm_input.shape[1]), device=lm_input.device)).to(torch.bool),
+                                                              cache=cache)
                 logp = self.llm_decoder(y_pred[:, -1]).log_softmax(dim=-1)
                 top_ids = self.sampling_ids(logp.squeeze(dim=0), out_tokens, sampling, ignore_eos=True if i < min_len else False)
                 if top_ids in self.stop_token_ids:

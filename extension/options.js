@@ -2,7 +2,8 @@ const $ = id => document.getElementById(id);
 const say = (message, bad = false) => { $('status').textContent = message; $('status').classList.toggle('bad', bad); };
 const showSpeed = () => { $('speed-value').textContent = Number($('speed').value).toFixed(1); };
 
-chrome.storage.local.get({ server: 'http://127.0.0.1:50050', token: '', speed: 1 }).then(saved => {
+// server.json holds the address of the server that this copy was downloaded from
+fetch('server.json').then(r => r.json()).then(({ server }) => chrome.storage.local.get({ server, token: '', speed: 1 })).then(saved => {
   for (const key of ['server', 'token', 'speed']) $(key).value = saved[key];
   showSpeed();
 });
