@@ -2,7 +2,7 @@
 
 This fork of [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) runs on Intel GPUs through PyTorch's built-in `xpu` device.
 
-**Status: not yet run on a real A380.** The real CosyVoice2-Yue model produces Cantonese speech with this code and the Intel build of PyTorch 2.8, but only on CPU so far. Run the checks below on your card first.
+**Status: works on an A380, but slowly.** On one A380 without Resizable BAR, all the tests passed and 3 seconds of speech took about 62 seconds, more than on that computer's CPU (about 19 seconds). Half precision was slower still. Use `--device cpu` for now, or try [OpenVINO](#try-openvino).
 
 ## Set up
 
@@ -41,6 +41,19 @@ python yue_tts.py --text '今日天氣好好，不如出去行下啦。' --promp
 The last lines show the speed and peak GPU memory. An `rtf` below 1 is faster than real time. Add `--fp16` if memory is short, and compare the sound, because half precision can change it.
 
 If it is slow, `python tools/bench_yue.py` times each stage and compares the settings.
+
+## Try OpenVINO
+
+PyTorch starts about 1,000 small operations for each speech token, and there are 25 tokens in a second of speech. On the A380 above, one small operation took about 0.36 ms, which accounts for most of the delay. OpenVINO compiles the language model and the flow stage into one graph each, which should avoid that cost.
+
+```sh
+pip install openvino==2026.5.1
+python yue_tts.py --device cpu --openvino CPU --text '今日天氣好好' --prompt-wav my_voice.wav
+```
+
+`--openvino CPU` is tested. **`--openvino GPU` has not been run on any card yet.** It needs Intel's OpenCL driver (`intel-opencl-icd` on Ubuntu, `intel-compute-runtime` on Arch). Use it with `--device cpu`, so that PyTorch does not take memory on the card too. `yue_server.py` takes the same options.
+
+The first run converts the model, which takes under a minute, and keeps about 2 GB in `~/.cache/yue-tts`. Delete that folder to undo it. To time each stage, run `python tools/bench_yue.py --device cpu --openvino CPU`.
 
 ## What differs from upstream
 

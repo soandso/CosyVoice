@@ -2,6 +2,7 @@
 
 On a machine with an Intel or NVIDIA gpu, each stage is also compared with cpu.
 """
+import copy
 import os
 import sys
 
@@ -123,6 +124,28 @@ def test_fixed_shapes_keep_output(configs, monkeypatch):
         assert results[0][0] == results[1][0]
     # frames next to the padding differ a little, the rest must agree
     assert (results[0][1] - results[1][1]).abs()[:, :, :-10].mean() < 0.05
+
+
+def test_openvino_matches_torch(configs, monkeypatch, tmp_path):
+    pytest.importorskip('openvino')
+    from cosyvoice.utils.openvino_backend import use_openvino
+    model = build(configs, monkeypatch, 'cpu')
+    # use_openvino removes layers, the other tests still need them
+    converted = build({k: copy.deepcopy(configs[k]) for k in ['llm', 'flow', 'hift']}, monkeypatch, 'cpu')
+    use_openvino(converted, str(tmp_path), 'CPU')
+    xs = torch.randn(1, 20, 896, generator=torch.Generator().manual_seed(0)) * 0.02
+    # twice, the second sequence must not see the first one's cache
+    for _ in range(2):
+        converted.llm.openvino.start()
+        cache = None
+        with torch.inference_mode():
+            for part in [xs[:, :15], *xs[:, 15:].split(1, dim=1)]:
+                y, cache = model.llm.llm.forward_one_step(part, torch.ones(1, part.shape[1], part.shape[1], dtype=torch.bool), cache)
+                expected = model.llm.llm_decoder(y[:, -1]).log_softmax(-1)
+                assert torch.allclose(converted.llm.openvino.step(part), expected, atol=1e-2)
+    assert (mel_and_speech(model)[0] - mel_and_speech(converted)[0]).abs().mean() < 0.05
+    speech = torch.concat([i['tts_speech'] for i in converted.tts(**inputs())], dim=1)
+    assert speech.shape[1] > 0 and torch.isfinite(speech).all()
 
 
 @needs_gpu

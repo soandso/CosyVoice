@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--model', default='ASLP-lab/Cosyvoice2-Yue')
     parser.add_argument('--prompt-wav', default=os.path.join(ROOT_DIR, 'asset/zero_shot_prompt.wav'))
     parser.add_argument('--device')
+    parser.add_argument('--openvino', metavar='DEVICE', help='time the OpenVINO version on CPU or GPU')
     parser.add_argument('--instruct', default='用粤语说这句话')
     parser.add_argument('--fp16', action='store_true', default=False, help=argparse.SUPPRESS)
     parser.add_argument('--keep-simplified', action='store_true', help=argparse.SUPPRESS)
@@ -45,6 +46,8 @@ def main():
         return min(timed(run)[0] for _ in range(repeat))
 
     print('torch {} on {}'.format(torch.__version__, device))
+    if args.openvino:
+        print('language model and flow on openvino {}'.format(args.openvino))
     if device.type == 'xpu':
         print(torch.xpu.get_device_properties(device))
 
@@ -80,8 +83,8 @@ def main():
                                     prompt_feat_len=torch.tensor([prompt_feat.shape[1]]).to(device), embedding=x['flow_embedding'].to(device),
                                     streaming=False, finalize=True)[0]
 
-    for fp16 in [False] if args.quick or device.type == 'cpu' else [False, True]:
-        for fixed in '01':
+    for fp16 in [False] if args.quick or args.openvino or device.type == 'cpu' else [False, True]:
+        for fixed in '0' if args.openvino else '01':
             os.environ['COSYVOICE_FIXED_SHAPES'] = fixed
             print('\n== {}, fixed shapes {} =='.format('fp16' if fp16 else 'fp32', 'on' if fixed == '1' else 'off'))
             with torch.inference_mode(), autocast(device, fp16):

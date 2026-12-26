@@ -20,6 +20,7 @@ def add_model_args(parser):
     parser.add_argument('--prompt-wav', required=True, help='recording of the voice to copy, up to 30s, 16kHz or higher')
     parser.add_argument('--model', default='ASLP-lab/Cosyvoice2-Yue', help='huggingface repo id or local directory')
     parser.add_argument('--device', help='xpu, xpu:1, cuda or cpu, picked automatically by default')
+    parser.add_argument('--openvino', metavar='DEVICE', help='run the two heavy stages with OpenVINO on CPU or GPU, the rest runs on --device')
     parser.add_argument('--fp16', action='store_true', help='half precision, uses less gpu memory')
     parser.add_argument('--instruct', default='用粤语说这句话')
     parser.add_argument('--keep-simplified', action='store_true', help='do not convert the text to traditional characters')
@@ -59,6 +60,13 @@ class YueTTS:
         model_dir = args.model if os.path.isdir(args.model) else snapshot_download(args.model, ignore_patterns=ignore)
         self.cosyvoice = CosyVoice2(model_dir, fp16=args.fp16)
         self.sample_rate = self.cosyvoice.sample_rate
+        if args.openvino:
+            from cosyvoice.utils.openvino_backend import use_openvino
+            cache = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'yue-tts')
+            # NOTE one folder per model, named after its weights files so another model does not reuse it
+            weights = [os.stat(os.path.join(model_dir, name)) for name in ['llm.pt', 'flow.pt']]
+            name = '-'.join('{}-{}'.format(i.st_size, int(i.st_mtime)) for i in weights)
+            use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino)
 
     def speak(self, text, speed=1.0, seed=0):
         """Return mono float32 samples, empty if there is nothing to say."""
