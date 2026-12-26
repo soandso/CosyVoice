@@ -1,7 +1,9 @@
 import gzip
+import http.client
 import io
 import json
 import os
+import socket
 import sys
 import threading
 import types
@@ -14,6 +16,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import yue_server
 from yue_server import Handler, check_access
 
 
@@ -169,3 +172,34 @@ def test_extension_download(url, monkeypatch):
     assert not any(b'secret' * 5 in packed.read(name) for name in packed.namelist())
     with pytest.raises(urllib.error.HTTPError):
         get(url[:-len('tts')] + 'speak-cantonese.zip', Host='a"b')
+
+
+def test_connection_is_reused(url, monkeypatch):
+    monkeypatch.setattr(Handler, 'token', 'a' * 32)
+    client = http.client.HTTPConnection(url.split('/')[2], timeout=10)
+    client.connect()
+    first, body, headers = client.sock, '{"text": "a"}', {'Content-Type': 'application/json'}
+    for path, extra, expected in [('/tts', {}, 401), ('/tts', {'Authorization': 'Bearer ' + 'a' * 32}, 200), ('/other', {}, 404)]:
+        client.request('POST', path, body, {**headers, **extra})
+        response = client.getresponse()
+        response.read()
+        assert response.status == expected and client.sock is first
+    client.close()
+
+
+@pytest.mark.parametrize('request_line', ['GET / HTTP/1.0', 'GET / HTTP/1.1'])
+def test_client_hangs_up_first(url, monkeypatch, request_line):
+    monkeypatch.setattr(yue_server, 'IDLE_TIMEOUT', 1.5)
+    host = url.split('/')[2]
+    with socket.create_connection(host.split(':'), timeout=0.5) as client:
+        client.sendall('{}\r\nHost: {}\r\nConnection: close\r\n\r\n'.format(request_line, host).encode())
+        received = b''
+        with pytest.raises(socket.timeout):
+            while True:
+                data = client.recv(65536)
+                assert data, 'the server closed first'
+                received += data
+        assert received.endswith(b'</html>\n')
+        # a client that never hangs up is dropped in the end
+        client.settimeout(5)
+        assert client.recv(1) == b''

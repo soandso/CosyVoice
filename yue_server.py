@@ -25,6 +25,7 @@ from yue_tts import YueTTS, add_model_args
 
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
+IDLE_TIMEOUT = 120  # seconds an answered client may take to ask again or hang up
 SEND_TIMEOUT = 300  # seconds for sending one clip, connections can be slow
 FORMATS = {'wav': 'audio/wav', 'mp3': 'audio/mpeg'}
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yue_page.html')
@@ -48,6 +49,23 @@ class Handler(BaseHTTPRequestHandler):
     tts, token, lock = None, '', threading.Lock()
     current = None  # id of the request being spoken
     timeout = 30  # seconds a client may stall while sending its request
+    protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
+
+    def handle(self):
+        super().handle()
+        # NOTE let the client hang up first. A relay in between, such as a Tailscale subnet router, can lose
+        # the end of an answer when the server closes right after sending it
+        try:
+            self.connection.settimeout(IDLE_TIMEOUT)
+            left = 16 * MAX_BODY
+            while left > 0:
+                data = self.rfile.read1(MAX_BODY)
+                if not data:
+                    break
+                left -= len(data)
+        except OSError:
+            pass
 
     def reply(self, status, body, content_type='text/plain; charset=utf-8'):
         self.send_response(status)
@@ -63,7 +81,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Security-Policy', PAGE_POLICY)
             self.send_header('Cache-Control', 'no-cache')
         self.end_headers()
+        self.connection.settimeout(SEND_TIMEOUT)
         self.wfile.write(body)
+        self.connection.settimeout(IDLE_TIMEOUT)
 
     def authorized(self):
         sent = self.headers.get('Authorization', '')
@@ -110,6 +130,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         import soundfile
+        # NOTE read the body before any answer, or the rest of it would be taken for the next request
+        length = self.headers.get('Content-Length', '')
+        if not length.isdecimal() or not 0 < int(length) <= MAX_BODY:
+            self.close_connection = True
+            return self.reply(413, b'body is empty or too large')
+        body = self.rfile.read(int(length))
         if self.path != '/tts':
             return self.reply(404, b'not found')
         if self.refused():
@@ -118,10 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'send application/json')
         try:
-            length = int(self.headers.get('Content-Length', 0))
-            if not 0 < length <= MAX_BODY:
-                return self.reply(413, b'body is empty or too large')
-            request = json.loads(self.rfile.read(length))
+            request = json.loads(body)
             text, speed, seed = request['text'], float(request.get('speed', 1.0)), int(request.get('seed', 0))
             request_id, audio_format = request.get('id'), request.get('format', 'wav')
             if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0:
@@ -147,7 +170,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, b'nothing to say')
         clip = io.BytesIO()
         soundfile.write(clip, speech, self.tts.sample_rate, format=audio_format.upper())
-        self.connection.settimeout(SEND_TIMEOUT)
         self.reply(200, clip.getvalue(), FORMATS[audio_format])
 
 
