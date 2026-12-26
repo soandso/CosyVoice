@@ -19,6 +19,8 @@ This fork of [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) runs on Intel
    pip install --no-build-isolation -r requirements-xpu.txt
    ```
 
+On Arch Linux, follow [arch_linux.md](arch_linux.md) instead, which also sets up a background service.
+
 ## Check the card
 
 ```sh

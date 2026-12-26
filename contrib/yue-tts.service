@@ -1,0 +1,13 @@
+# Copy to ~/.config/systemd/user/ and change the two paths if yours differ, see docs/arch_linux.md
+[Unit]
+Description=Cantonese speech (CosyVoice2-Yue)
+
+[Service]
+WorkingDirectory=%h/cantonese-tts
+ExecStart=%h/cantonese-tts/.venv/bin/python yue_server.py --prompt-wav %h/cantonese-tts/my_voice.wav
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
