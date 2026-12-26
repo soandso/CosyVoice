@@ -3,6 +3,7 @@
 python yue_tts.py --text '今日天氣好好，不如出去行下啦。' --prompt-wav my_voice.wav --out out.wav
 """
 import argparse
+import logging
 import os
 import sys
 import time
@@ -92,6 +93,7 @@ class YueTTS:
         from cosyvoice.cli.cosyvoice import CosyVoice2
         from cosyvoice.utils.device import get_device
 
+        logging.getLogger('numba').setLevel(logging.WARNING)  # logs every compiled function otherwise
         self.args, self.device = args, get_device()
         print('device: {}'.format(torch.xpu.get_device_name(self.device) if self.device.type == 'xpu' else self.device))
         if self.device.type == 'cpu' and not args.device:
