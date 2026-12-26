@@ -148,6 +148,8 @@ class MaskedDiffWithXvec(torch.nn.Module):
 
 
 class CausalMaskedDiffWithXvec(torch.nn.Module):
+    pad_lengths = False  # set by the openvino backend on gpu
+
     def __init__(self,
                  input_size: int = 512,
                  output_size: int = 80,
@@ -253,7 +255,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         token, token_len = torch.concat([prompt_token, token], dim=1), prompt_token_len + token_len
         # NOTE pad to a few set lengths where new shapes are slow, the padding is masked here and cut off at the end
         total_len, padded_len = token.shape[1], token.shape[1]
-        if finalize is True and streaming is False and fixed_shapes(token.device):
+        if finalize is True and streaming is False and (self.pad_lengths or fixed_shapes(token.device)):
             padded_len = round_up(total_len, 64)
             token = F.pad(token, (0, padded_len - total_len))
         mask = (~make_pad_mask(token_len, padded_len)).unsqueeze(-1).to(embedding)

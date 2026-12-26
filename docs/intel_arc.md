@@ -2,7 +2,7 @@
 
 This fork of [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) runs on Intel GPUs through PyTorch's built-in `xpu` device.
 
-**Status: works on an A380, but slowly.** On one A380 without Resizable BAR, all the tests passed and 3 seconds of speech took about 62 seconds, more than on that computer's CPU (about 19 seconds). Half precision was slower still. Use `--device cpu` for now, or try [OpenVINO](#try-openvino).
+**Status: works on an A380, best with [OpenVINO](#use-openvino-on-the-a380).** On one A380 without Resizable BAR, plain PyTorch took about 480 ms per speech token, slower than that computer's CPU. OpenVINO took about 22 ms. There are 25 tokens in a second of speech.
 
 ## Set up
 
@@ -11,8 +11,8 @@ This fork of [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) runs on Intel
 3. Install Python 3.11 and the packages:
 
    ```sh
-   git clone --recursive https://github.com/soandso/cantonese-tts.git
-   cd cantonese-tts
+   git clone --recursive https://github.com/soandso/CosyVoice.git
+   cd CosyVoice
    python3.11 -m venv .venv
    source .venv/bin/activate        # Windows: .venv\Scripts\activate
    pip install "setuptools<80" wheel "numpy==1.26.4" cython
@@ -42,23 +42,53 @@ The last lines show the speed and peak GPU memory. An `rtf` below 1 is faster th
 
 If it is slow, `python tools/bench_yue.py` times each stage and compares the settings.
 
-## Try OpenVINO
+## Use OpenVINO on the A380
 
-PyTorch starts about 1,000 small operations for each speech token, and there are 25 tokens in a second of speech. On the A380 above, one small operation took about 0.36 ms, which accounts for most of the delay. OpenVINO compiles the language model and the flow stage into one graph each, which should avoid that cost.
+PyTorch starts about 1,000 small operations for each speech token, and on the A380 above each took about 0.36 ms to start. OpenVINO compiles the language model and the flow stage into one graph each, which avoids most of that. PyTorch still runs the rest, on the CPU.
 
-Use a separate environment. The Intel build of PyTorch brings its own OpenCL files, and OpenVINO crashed next to them on the A380's computer.
+It needs Intel's OpenCL driver (`intel-opencl-icd` on Ubuntu, `intel-compute-runtime` on Arch) and is tested in its own environment:
 
 ```sh
 python3.11 -m venv .venv-openvino
 source .venv-openvino/bin/activate
 pip install "setuptools<80" wheel "numpy==1.26.4" cython
 pip install --no-build-isolation -r requirements-openvino.txt
-python yue_tts.py --device cpu --openvino CPU --text '今日天氣好好' --prompt-wav my_voice.wav
+python yue_tts.py --device cpu --openvino GPU --text '今日天氣好好' --prompt-wav my_voice.wav
 ```
 
-`--openvino CPU` is tested. **`--openvino GPU` has not been run on any card yet.** It needs Intel's OpenCL driver (`intel-opencl-icd` on Ubuntu, `intel-compute-runtime` on Arch). Use it with `--device cpu`, so that PyTorch does not take memory on the card too. `yue_server.py` takes the same options.
+Measured on the A380, for 1.6 seconds of speech:
 
-The first run converts the model, which takes under a minute, and keeps about 2 GB in `~/.cache/yue-tts`. Delete that folder to undo it. To time each stage, run `python tools/bench_yue.py --device cpu --openvino CPU`.
+| Stage | PyTorch on the A380 | OpenVINO on the A380 |
+| --- | --- | --- |
+| Language model, per token | about 480 ms | 22 ms |
+| Flow, for a length seen before | not measured at this length | 0.56 s |
+| Flow, for a new length | not measured at this length | 2.1 s |
+
+It used about 1 GB of the card's memory. With the model loaded, a short sentence of 3.6 seconds took about 4.5 seconds. Because new lengths are slow, `yue_server.py` prepares a set of lengths when it starts, and the flow stage pads to them. That part has only been tested on CPU.
+
+`yue_server.py` takes the same options. `--openvino CPU` runs both stages on the CPU instead. The first run converts the model, which takes under a minute, and keeps about 2 GB in `~/.cache/yue-tts`. Delete that folder to undo it. To time each stage, run `python tools/bench_yue.py --device cpu --openvino GPU`.
+
+### If OpenVINO crashes in a container
+
+OpenVINO 2026.5.1 crashes with messages such as `free(): invalid next size` when the CPU numbers it is given have gaps, as in some Proxmox containers. Check with:
+
+```sh
+cat /sys/devices/system/cpu/online      # "0-7" is fine, "3,6,26,29" is not
+```
+
+Give only the speech service a list without gaps. Use as many CPUs as the container has:
+
+```sh
+echo 0-7 | sudo tee /etc/yue-tts-cpus
+```
+
+Then add this to the `[Service]` part of a system service in `/etc/systemd/system`, and restart it:
+
+```ini
+BindReadOnlyPaths=/etc/yue-tts-cpus:/sys/devices/system/cpu/online
+```
+
+This is in use in the A380's container. For a single command, use `sudo unshare -m`, then `mount --bind /etc/yue-tts-cpus /sys/devices/system/cpu/online` in that shell.
 
 ## What differs from upstream
 

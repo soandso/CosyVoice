@@ -143,7 +143,13 @@ def test_openvino_matches_torch(configs, monkeypatch, tmp_path):
                 y, cache = model.llm.llm.forward_one_step(part, torch.ones(1, part.shape[1], part.shape[1], dtype=torch.bool), cache)
                 expected = model.llm.llm_decoder(y[:, -1]).log_softmax(-1)
                 assert torch.allclose(converted.llm.openvino.step(part), expected, atol=1e-2)
-    assert (mel_and_speech(model)[0] - mel_and_speech(converted)[0]).abs().mean() < 0.05
+    from cosyvoice.utils.openvino_backend import warm_up
+    warm_up(converted, 30, 64)
+    for pad in [False, True]:
+        converted.flow.pad_lengths = pad
+        difference = (mel_and_speech(model)[0] - mel_and_speech(converted)[0]).abs()
+        # frames next to the padding differ a little
+        assert difference[:, :, :-10].mean() < 0.05
     speech = torch.concat([i['tts_speech'] for i in converted.tts(**inputs())], dim=1)
     assert speech.shape[1] > 0 and torch.isfinite(speech).all()
 

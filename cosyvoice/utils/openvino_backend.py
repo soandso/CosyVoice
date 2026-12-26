@@ -21,6 +21,7 @@ import numpy as np
 import torch
 from transformers import DynamicCache
 
+from cosyvoice.utils.device import round_up
 from cosyvoice.utils.file_utils import logging
 
 FLOW_INPUTS = ['x', 'mask', 'mu', 't', 'spks', 'cond']
@@ -121,14 +122,18 @@ class OpenVINOEstimator(torch.nn.Module):
         return torch.from_numpy(self.request.infer(inputs)[0].copy()).to(x)
 
 
+def warm_up(model, prompt_tokens, speech_tokens=512):
+    """Run the flow once at each length it pads to, so the first sentences are not slow."""
+    for tokens in range(round_up(prompt_tokens + 1, 64), round_up(prompt_tokens + speech_tokens, 64) + 1, 64):
+        frames = torch.zeros(2, 80, tokens * model.flow.token_mel_ratio)
+        model.flow.decoder.estimator(frames, frames[:, :1] + 1, frames, torch.zeros(2), frames[:, :, 0], frames)
+
+
 def use_openvino(model, cache_dir, device):
     """Replace the two heavy stages of a loaded CosyVoice2Model. device is an OpenVINO name such as CPU or GPU."""
-    if not device.startswith('CPU') and torch.version.xpu:
-        # NOTE that build brings its own OpenCL files, next to the system's they are the suspected cause of a crash on an A380
-        raise RuntimeError('--openvino {} needs an environment with the cpu build of torch, see docs/intel_arc.md'.format(device))
     ov = _import_openvino()
     core = ov.Core()
-    # NOTE do not list the devices, that loads the gpu driver even when only the cpu is wanted
+    # NOTE ask for this device only, listing all devices loads every plugin and driver
     try:
         logging.info('openvino uses {}'.format(core.get_property(device, 'FULL_DEVICE_NAME')))
     except RuntimeError as e:
@@ -149,5 +154,7 @@ def use_openvino(model, cache_dir, device):
         compiled[name] = core.compile_model(path + '.xml', device, options)
     model.llm.openvino = OpenVINOLLM(compiled['llm'])
     model.flow.decoder.estimator = OpenVINOEstimator(compiled['flow'])
+    # a length not seen before took about 2 seconds more on an A380
+    model.flow.pad_lengths = not device.startswith('CPU')
     # only the text embedding of the pytorch language model is still used
     del model.llm.llm.model.model.layers

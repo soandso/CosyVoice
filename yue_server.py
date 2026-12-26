@@ -146,6 +146,7 @@ def main():
         sys.exit(problem)
     Handler.token = token
     Handler.tts = YueTTS(args)
+    Handler.tts.warm_up()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print('ready on http://{}:{}'.format(args.host, args.port), flush=True)
     server.serve_forever()

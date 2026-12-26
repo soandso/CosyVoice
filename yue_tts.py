@@ -108,7 +108,15 @@ class YueTTS:
             weights = [os.stat(os.path.join(model_dir, name)) for name in ['llm.pt', 'flow.pt']]
             name = '-'.join('{}-{}'.format(i.st_size, int(i.st_mtime)) for i in weights)
             use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino)
+        # read the voice recording once, not for every sentence
+        self.cosyvoice.add_zero_shot_spk(format_instruct(args.instruct), args.prompt_wav, 'voice')
         self.progress = Progress(self.cosyvoice.model)
+
+    def warm_up(self):
+        if self.cosyvoice.model.flow.pad_lengths:
+            from cosyvoice.utils.openvino_backend import warm_up
+            warm_up(self.cosyvoice.model, self.cosyvoice.frontend.spk2info['voice']['flow_prompt_speech_token'].shape[1])
+            self.speak('你好。')
 
     def speak(self, text, speed=1.0, seed=0):
         """Return mono float32 samples, empty if there is nothing to say."""
@@ -119,7 +127,7 @@ class YueTTS:
             text = OpenCC('s2t').convert(text)
         self.progress.start(list(self.cosyvoice.frontend.text_normalize(text, split=True)))
         set_all_random_seed(seed)
-        outputs = self.cosyvoice.inference_instruct2(text, format_instruct(self.args.instruct), self.args.prompt_wav, speed=speed)
+        outputs = self.cosyvoice.inference_instruct2(text, format_instruct(self.args.instruct), self.args.prompt_wav, zero_shot_spk_id='voice', speed=speed)
         chunks = []
         for i in outputs:
             chunks.append(trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate))

@@ -8,8 +8,8 @@ Intel's PyTorch pages list Ubuntu and Windows, not Arch, so this setup is untest
 
 ```sh
 sudo pacman -Syu --needed git base-devel uv intel-compute-runtime level-zero-loader
-git clone --recursive https://github.com/soandso/cantonese-tts.git ~/cantonese-tts
-cd ~/cantonese-tts
+git clone --recursive https://github.com/soandso/CosyVoice.git ~/CosyVoice
+cd ~/CosyVoice
 uv venv --python 3.11 --seed .venv
 source .venv/bin/activate
 pip install "setuptools<80" wheel "numpy==1.26.4" cython
@@ -22,7 +22,7 @@ Then do the checks in [intel_arc.md](intel_arc.md#check-the-card). If the card i
 
 ## Start it at login
 
-Put your voice recording at `~/cantonese-tts/my_voice.wav`, then:
+Put your voice recording at `~/CosyVoice/my_voice.wav`, then:
 
 ```sh
 mkdir -p ~/.config/systemd/user
