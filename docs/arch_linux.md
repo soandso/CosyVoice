@@ -1,6 +1,6 @@
 # Running as a background service on Arch Linux
 
-No Docker is needed. The service runs as your own user, keeps the model loaded, and only accepts requests from the same computer.
+No Docker is needed. The service runs as your own user, keeps the model loaded, and only accepts requests from the same computer unless you [open it up](#use-it-from-another-computer).
 
 Intel's PyTorch pages list Ubuntu and Windows, not Arch, so this setup is untested on Arch hardware. The Python steps were tested on Linux, on CPU.
 
@@ -40,6 +40,24 @@ The first start downloads about 4 GB of model files.
 curl -H 'Content-Type: application/json' -d '{"text": "唔該，請問去中環點行呀？"}' http://127.0.0.1:50050/tts -o out.wav
 pw-play out.wav
 ```
+
+## Use it from another computer
+
+On the computer that runs the service, make a token:
+
+```sh
+(umask 077; echo "YUE_TTS_TOKEN=$(openssl rand -hex 32)" > ~/.config/yue-tts.env)
+```
+
+Add `--host` and the address to listen on to `ExecStart` in the service file. Use the machine's Tailscale address to accept only your Tailscale network, or `0.0.0.0` for every network it is on. The server refuses to start on a network address without a token. Then run `systemctl --user daemon-reload` and `systemctl --user restart yue-tts`.
+
+From the other computer, with `HOST` and `TOKEN` set to yours:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"text": "你好"}' "http://$HOST:50050/tts" -o out.wav
+```
+
+The server does not encrypt traffic. Tailscale does, so prefer it, and do not open the port to the internet.
 
 ## Without an Arc card
 

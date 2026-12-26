@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from yue_server import Handler
+from yue_server import Handler, check_access
 
 
 class FakeTTS:
@@ -31,8 +31,8 @@ def url(monkeypatch):
     server.shutdown()
 
 
-def post(url, body, content_type='application/json'):
-    request = urllib.request.Request(url, body.encode(), {'Content-Type': content_type})
+def post(url, body, content_type='application/json', **headers):
+    request = urllib.request.Request(url, body.encode(), {'Content-Type': content_type, **headers})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(request) as response:
@@ -57,3 +57,19 @@ def test_rejects_web_form(url):
 
 def test_reports_failure(url):
     assert post(url, '{"text": "boom"}')[0] == 500
+
+
+def test_token(url, monkeypatch):
+    monkeypatch.setattr(Handler, 'token', 'a' * 32)
+    body = '{"text": "a"}'
+    assert post(url, body)[0] == 401
+    assert post(url, body, Authorization='Bearer wrong')[0] == 401
+    assert post(url, body, Authorization='Bearer ' + 'a' * 32)[0] == 200
+
+
+def test_network_needs_token():
+    assert check_access('127.0.0.1', '') is None
+    assert check_access('0.0.0.0', '')
+    assert check_access('0.0.0.0', 'short')
+    assert check_access('::', 'a' * 32)
+    assert check_access('0.0.0.0', 'a' * 32) is None

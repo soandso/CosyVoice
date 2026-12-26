@@ -1,22 +1,30 @@
-"""Keeps CosyVoice2-Yue loaded and answers speech requests from this computer only.
+"""Keeps CosyVoice2-Yue loaded and answers speech requests, from this computer only by default.
 
 python yue_server.py --prompt-wav my_voice.wav
 curl -H 'Content-Type: application/json' -d '{"text": "你好"}' http://127.0.0.1:50050/tts -o out.wav
+
+To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send "Authorization: Bearer <token>".
 """
 import argparse
+import hmac
 import io
+import ipaddress
 import json
 import logging
+import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from yue_tts import YueTTS, add_model_args
 
 MAX_BODY = 64 * 1024
+MIN_TOKEN = 16
 
 
 class Handler(BaseHTTPRequestHandler):
-    tts, lock = None, threading.Lock()
+    tts, token, lock = None, '', threading.Lock()
+    timeout = 30  # seconds a client may stall while sending its request
 
     def reply(self, status, body, content_type='text/plain; charset=utf-8'):
         self.send_response(status)
@@ -25,6 +33,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def authorized(self):
+        sent = self.headers.get('Authorization', '')
+        return not self.token or hmac.compare_digest(sent.encode('utf-8', 'replace'), 'Bearer {}'.format(self.token).encode())
+
     def do_GET(self):
         self.reply(200, b'ok') if self.path == '/health' else self.reply(404, b'not found')
 
@@ -32,6 +44,8 @@ class Handler(BaseHTTPRequestHandler):
         import soundfile
         if self.path != '/tts':
             return self.reply(404, b'not found')
+        if not self.authorized():
+            return self.reply(401, b'missing or wrong token')
         # NOTE a web page cannot send this type to another origin without asking first, so sites you visit cannot use the server
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'send application/json')
@@ -59,14 +73,33 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, wav.getvalue(), 'audio/wav')
 
 
+def check_access(host, token):
+    """Return why this host and token must not be served, or None."""
+    if token and len(token) < MIN_TOKEN:
+        return 'YUE_TTS_TOKEN must have at least {} characters'.format(MIN_TOKEN)
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        return '--host must be an IPv4 address, e.g. 0.0.0.0'
+    if not address.is_loopback and not token:
+        return 'set YUE_TTS_TOKEN before listening on {}'.format(host)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--host', default='127.0.0.1', help='address to listen on, other than 127.0.0.1 needs YUE_TTS_TOKEN')
     parser.add_argument('--port', type=int, default=50050)
     add_model_args(parser)
     args = parser.parse_args()
+    token = os.environ.get('YUE_TTS_TOKEN', '').strip()
+    problem = check_access(args.host, token)
+    if problem:
+        sys.exit(problem)
+    Handler.token = token
     Handler.tts = YueTTS(args)
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
-    print('ready on http://127.0.0.1:{}'.format(args.port), flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print('ready on http://{}:{}'.format(args.host, args.port), flush=True)
     server.serve_forever()
 
 
