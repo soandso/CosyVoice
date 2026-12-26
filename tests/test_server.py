@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -5,6 +6,7 @@ import threading
 import types
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import ThreadingHTTPServer
 
 import numpy as np
@@ -145,3 +147,14 @@ def test_progress_estimate():
         progress.finish_piece()
         seen.append(progress.value())
     assert seen[0] == 0 and seen == sorted(seen) and seen[-1] == 1 and max(seen[:-1]) < 1
+
+
+def test_extension_download(url, monkeypatch):
+    monkeypatch.setattr(Handler, 'token', 'secret' * 5)
+    headers, body = get(url[:-len('tts')] + 'speak-cantonese.zip', Host='tts.lan:50050')
+    packed = zipfile.ZipFile(io.BytesIO(body))
+    assert headers.get_content_type() == 'application/zip' and 'speak-cantonese/manifest.json' in packed.namelist()
+    assert json.loads(packed.read('speak-cantonese/server.json')) == {'server': 'http://tts.lan:50050'}
+    assert not any(b'secret' * 5 in packed.read(name) for name in packed.namelist())
+    with pytest.raises(urllib.error.HTTPError):
+        get(url[:-len('tts')] + 'speak-cantonese.zip', Host='a"b')

@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from yue_tts import YueTTS, add_model_args
@@ -24,8 +25,20 @@ from yue_tts import YueTTS, add_model_args
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yue_page.html')
+EXTENSION = os.path.join(os.path.dirname(PAGE), 'extension')
 PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; "
                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+
+
+def pack_extension(address):
+    """Return the Chrome extension as a zip, set up for the server at this address."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, 'w', zipfile.ZIP_DEFLATED) as f:
+        for name in sorted(os.listdir(EXTENSION)):
+            if name != 'server.json':
+                f.write(os.path.join(EXTENSION, name), 'speak-cantonese/' + name)
+        f.writestr('speak-cantonese/server.json', json.dumps({'server': address}))
+    return packed.getvalue()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -71,6 +84,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/':
             with open(PAGE, 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
+        if self.path == '/speak-cantonese.zip':
+            host = self.headers.get('Host', '')
+            if not re.fullmatch(r'[0-9A-Za-z.-]+(:[0-9]+)?', host):
+                return self.reply(400, b'unexpected address')
+            return self.reply(200, pack_extension('http://' + host), 'application/zip')
         if self.path == '/health':
             return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token)}).encode(), 'application/json')
         if self.path.startswith('/progress/'):

@@ -29,10 +29,14 @@ progress { display: block; width: 100%; height: .75rem; margin-top: 1.25rem; acc
 #status.bad { color: var(--bad); }
 .hint { color: var(--soft); font-size: .875rem; margin: .35rem 0 0; }
 ol { list-style: none; margin: 0; padding: 0; }
-li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin-bottom: .75rem; }
-li p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
-li audio { width: 100%; display: block; }
-li a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
+details { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+summary { font-weight: 600; cursor: pointer; }
+details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
+.button { display: inline-flex; align-items: center; font-weight: 600; min-height: 2.75rem; padding: 0 1.5rem; border-radius: 8px; background: var(--accent); color: var(--on-accent); text-decoration: none; }
+#clips li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin-bottom: .75rem; }
+#clips p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+#clips audio { width: 100%; display: block; }
+#clips a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
 </style>
 </head>
 <body>
@@ -57,6 +61,17 @@ li a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
 <progress id="bar" max="1" aria-label="Making speech" hidden></progress>
 <p id="status" role="status"></p>
 <ol id="clips" aria-label="Clips"></ol>
+<details>
+  <summary>Speak text on any web page, with the Chrome extension</summary>
+  <p>Select Chinese text on a page, right-click it, and hear it in Cantonese.</p>
+  <a class="button" href="speak-cantonese.zip" download>Download the extension</a>
+  <ol>
+    <li>Unzip the file and keep the folder. Chrome reads the extension from it. If Chrome warns about the download, choose Keep.</li>
+    <li>Open <code>chrome://extensions</code> in a new tab and turn on <strong>Developer mode</strong>.</li>
+    <li>Choose <strong>Load unpacked</strong> and pick the <code>speak-cantonese</code> folder.</li>
+    <li>On the settings page that opens, this server's address is already filled in. Enter your access token if this server uses one, then press <strong>Save and test</strong>.</li>
+  </ol>
+</details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
