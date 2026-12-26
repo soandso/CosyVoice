@@ -69,6 +69,7 @@ def convert_onnx_to_trt(trt_model, trt_kwargs, onnx_model, fp16, autocast_mode=F
         f.write(engine_bytes)
     logging.info("Successfully converted onnx to trt")
 
+
 torch.set_num_threads(1)
 
 
@@ -95,7 +96,7 @@ class TritonPythonModel:
         self.flow.half()
         self.flow.load_state_dict(
             torch.load(os.path.join(model_dir, 'flow.pt'),
-                        map_location='cpu', weights_only=True),
+                       map_location='cpu', weights_only=True),
             strict=True
         )
         self.flow.to(self.device).eval()
@@ -133,7 +134,7 @@ class TritonPythonModel:
 
     def execute(self, requests):
         responses = []
-        for req_idx, request in enumerate(requests):
+        for request in requests:
             target_speech_tokens = pb_utils.get_input_tensor_by_name(
                 request, "target_speech_tokens")
             target_speech_tokens = torch.utils.dlpack.from_dlpack(
@@ -192,7 +193,7 @@ class TritonPythonModel:
 
             # Output mel as [80, T] (squeeze batch dim for Triton)
             mel_out = mel.squeeze(0).float()  # [80, T]
-            mel_out = mel_out.cpu() # otherwise, dlpack bug
+            mel_out = mel_out.cpu()  # otherwise, dlpack bug
             mel_tensor = pb_utils.Tensor.from_dlpack("mel", to_dlpack(mel_out))
             inference_response = pb_utils.InferenceResponse(output_tensors=[mel_tensor])
             responses.append(inference_response)

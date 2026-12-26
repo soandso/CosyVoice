@@ -16,6 +16,7 @@
 import os
 import argparse
 import glob
+import re
 
 import yaml
 import torch
@@ -57,20 +58,20 @@ def main():
                 epoch = int(dic_yaml['epoch'])
                 step = int(dic_yaml['step'])
                 tag = dic_yaml['tag']
-                val_scores += [[epoch, step, loss, tag]]
+                val_scores += [[epoch, step, loss, tag, re.sub('.yaml$', '.pt', y)]]
         sorted_val_scores = sorted(val_scores,
                                    key=lambda x: x[2],
                                    reverse=False)
-        print("best val (epoch, step, loss, tag) = " +
+        print("best val (epoch, step, loss, tag, path) = " +
               str(sorted_val_scores[:args.num]))
-        path_list = [
-            args.src_path + '/epoch_{}_whole.pt'.format(score[0])
-            for score in sorted_val_scores[:args.num]
-        ]
+        # NOTE take the file next to each score, it can also be a checkpoint saved during an epoch
+        path_list = [score[4] for score in sorted_val_scores[:args.num]]
+    else:
+        path_list = sorted(glob.glob('{}/epoch_*.pt'.format(args.src_path)), key=os.path.getmtime)[-args.num:]
     print(path_list)
     avg = {}
     num = args.num
-    assert num == len(path_list)
+    assert num == len(path_list), 'found {} checkpoints, need {}'.format(len(path_list), num)
     for path in path_list:
         print('Processing {}'.format(path))
         states = torch.load(path, map_location=torch.device('cpu'))

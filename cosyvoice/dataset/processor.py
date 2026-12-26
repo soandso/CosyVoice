@@ -96,7 +96,8 @@ def filter(data,
             continue
         if online_feature is False and len(sample['speech_token']) == 0:
             continue
-        if online_feature is False and 'reject_speech_token' in sample and len(sample['reject_speech_token']) == 0:
+        # NOTE make_parquet_list.py stores None when there is no rejected version
+        if online_feature is False and 'reject_speech_token' in sample and (sample['reject_speech_token'] is None or len(sample['reject_speech_token']) == 0):
             continue
         if num_frames != 0:
             if len(sample['text_token']) / num_frames < min_output_input_ratio:
@@ -357,7 +358,9 @@ def dynamic_batch(data, max_frames_in_batch=12000, mode='train'):
         longest_frames = max(longest_frames, new_sample_frames)
         frames_after_padding = longest_frames * (len(buf) + 1)
         if frames_after_padding > max_frames_in_batch:
-            yield buf
+            # NOTE empty when the first sample alone is over the limit
+            if len(buf) > 0:
+                yield buf
             buf = [sample]
             longest_frames = new_sample_frames
         else:
@@ -374,7 +377,7 @@ def batch(data, batch_type='static', batch_size=16, max_frames_in_batch=12000, m
     elif batch_type == 'dynamic':
         return dynamic_batch(data, max_frames_in_batch)
     else:
-        logging.fatal('Unsupported batch type {}'.format(batch_type))
+        raise ValueError('Unsupported batch type {}'.format(batch_type))
 
 
 def padding(data, use_spk_embedding, mode='train', gan=False, dpo=False):

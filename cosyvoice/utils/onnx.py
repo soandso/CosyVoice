@@ -1,5 +1,6 @@
 import onnxruntime
-import torch, random
+import torch
+import random
 import os
 import torchaudio.compliance.kaldi as kaldi
 
@@ -16,10 +17,10 @@ class SpeechTokenExtractor():
 
     def inference(self, feat, feat_lengths, device):
         speech_token = self.speech_tokenizer_session.run(None,
-                                                    {self.speech_tokenizer_session.get_inputs()[0].name:
-                                                    feat.transpose(1, 2).detach().cpu().numpy(),
-                                                    self.speech_tokenizer_session.get_inputs()[1].name:
-                                                    feat_lengths.detach().cpu().numpy()})[0]
+                                                         {self.speech_tokenizer_session.get_inputs()[0].name:
+                                                          feat.transpose(1, 2).detach().cpu().numpy(),
+                                                          self.speech_tokenizer_session.get_inputs()[1].name:
+                                                          feat_lengths.detach().cpu().numpy()})[0]
         return torch.tensor(speech_token).to(torch.int32).to(device), (feat_lengths / 4).to(torch.int32).to(device)
 
 
@@ -45,6 +46,7 @@ class EmbeddingExtractor():
         embedding = self.campplus_session.run(None,
                                               {self.campplus_session.get_inputs()[0].name: feat.unsqueeze(dim=0).cpu().numpy()})[0].flatten().tolist()
         return torch.tensor(embedding).to(speech.device)
+
 
 # singleton mode, only initialized once
 onnx_path = os.environ.get('onnx_path')
