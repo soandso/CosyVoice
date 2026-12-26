@@ -36,6 +36,14 @@ def format_instruct(instruct):
     return instruct if instruct.endswith(END_OF_PROMPT) else instruct + END_OF_PROMPT
 
 
+def trim_silence(speech, sample_rate, pad=0.15):
+    # NOTE the model sometimes opens or ends a sentence with seconds of silence, keep only a short pause
+    import librosa
+    _, (start, end) = librosa.effects.trim(speech, top_db=40)
+    pad = int(pad * sample_rate)
+    return speech[max(0, start - pad): end + pad]
+
+
 def main():
     args = get_args()
     if args.device:
@@ -43,6 +51,7 @@ def main():
     if not os.path.isfile(args.prompt_wav):
         sys.exit('{} not found'.format(args.prompt_wav))
 
+    import numpy as np
     import soundfile
     import torch
     from huggingface_hub import snapshot_download
@@ -60,19 +69,19 @@ def main():
         from opencc import OpenCC
         text = OpenCC('s2t').convert(text)
 
-    # NOTE the .plan/.zip/.onnx estimator files are for tensorrt/jit on nvidia only
+    # NOTE skip files that are for tensorrt/jit/vllm on nvidia only, or not read by CosyVoice2
     model_dir = args.model if os.path.isdir(args.model) else snapshot_download(
-        args.model, ignore_patterns=['*.plan', '*.zip', 'flow.decoder.estimator*'])
+        args.model, ignore_patterns=['*.plan', '*.zip', 'flow.decoder.estimator*', 'flow.cache.pt', 'hift.new.pt', 'vllm/*', 'asset/*'])
     cosyvoice = CosyVoice2(model_dir, fp16=args.fp16)
 
     set_all_random_seed(args.seed)
     start = time.time()
-    chunks = [i['tts_speech'] for i in cosyvoice.inference_instruct2(text, format_instruct(args.instruct), args.prompt_wav, speed=args.speed)]
+    chunks = [trim_silence(i['tts_speech'].squeeze(0).numpy(), cosyvoice.sample_rate) for i in cosyvoice.inference_instruct2(text, format_instruct(args.instruct), args.prompt_wav, speed=args.speed)]
     if not chunks:
         sys.exit('nothing to say in --text')
-    speech = torch.concat(chunks, dim=1)
-    elapsed, seconds = time.time() - start, speech.shape[1] / cosyvoice.sample_rate
-    soundfile.write(args.out, speech.squeeze(0).numpy(), cosyvoice.sample_rate)
+    speech = np.concatenate(chunks)
+    elapsed, seconds = time.time() - start, len(speech) / cosyvoice.sample_rate
+    soundfile.write(args.out, speech, cosyvoice.sample_rate)
     print('wrote {}: {:.1f}s of audio in {:.1f}s (rtf {:.2f})'.format(args.out, seconds, elapsed, elapsed / seconds))
     if device.type == 'xpu':
         print('peak gpu memory: {:.2f} GB'.format(torch.xpu.max_memory_allocated(device) / 1024 ** 3))

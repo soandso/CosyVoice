@@ -2,7 +2,7 @@
 
 This fork of [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) runs on Intel GPUs through PyTorch's built-in `xpu` device.
 
-**Status: not yet run on a real A380.** The code paths were tested on CPU only. Run the checks below on your card first.
+**Status: not yet run on a real A380.** The real CosyVoice2-Yue model produces Cantonese speech with this code and the Intel build of PyTorch 2.8, but only on CPU so far. Run the checks below on your card first.
 
 ## Set up
 
@@ -34,7 +34,7 @@ The first command should print `True` and the card's name. The tests use random 
 python yue_tts.py --text '今日天氣好好，不如出去行下啦。' --prompt-wav my_voice.wav --out out.wav
 ```
 
-`my_voice.wav` is a clean recording of the voice to copy, up to 30 seconds, 16 kHz or higher. Use a voice you have the right to copy. The first run downloads the model.
+`my_voice.wav` is a clean recording of the voice to copy, up to 30 seconds, 16 kHz or higher. Use a voice you have the right to copy. The first run downloads about 4 GB of model files.
 
 The last lines show the speed and peak GPU memory. An `rtf` below 1 is faster than real time. Add `--fp16` if memory is short, and compare the sound, because half precision can change it.
 
@@ -43,4 +43,6 @@ The last lines show the speed and peak GPU memory. An `rtf` below 1 is faster th
 - The device is picked in the order cuda, xpu, cpu. Set `COSYVOICE_DEVICE` or `--device` to override it.
 - On xpu, token sampling and the vocoder's small Fourier transform run on the CPU, as do the two ONNX models that read the voice recording.
 - TensorRT, vLLM and the JIT files are NVIDIA only and are turned off on other devices.
+- Checkpoints that carry training counters (`epoch`, `step`), as CosyVoice2-Yue does, load. Upstream rejects them.
+- `yue_tts.py` trims long silences that the model sometimes adds at the start or end of a sentence.
 - `yue_tts.py` adds the `<|endofprompt|>` token that upstream no longer adds to CosyVoice2 instructions by itself.

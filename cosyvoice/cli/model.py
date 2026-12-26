@@ -64,7 +64,9 @@ class CosyVoiceModel:
 
     def load(self, llm_model, flow_model, hift_model):
         # NOTE load on cpu first, otherwise weights are briefly held twice in gpu memory
-        self.llm.load_state_dict(torch.load(llm_model, map_location='cpu', weights_only=True), strict=True)
+        # NOTE checkpoints saved straight from training (e.g. CosyVoice2-Yue) also carry epoch and step
+        llm_state_dict = {k: v for k, v in torch.load(llm_model, map_location='cpu', weights_only=True).items() if k not in ('epoch', 'step')}
+        self.llm.load_state_dict(llm_state_dict, strict=True)
         self.llm.to(self.device).eval()
         self.flow.load_state_dict(torch.load(flow_model, map_location='cpu', weights_only=True), strict=True)
         self.flow.to(self.device).eval()
