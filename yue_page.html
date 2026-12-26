@@ -77,6 +77,8 @@ details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
 const $ = id => document.getElementById(id);
 const say = (message, bad = false) => { $('status').textContent = message; $('status').classList.toggle('bad', bad); };
 const KEEP = 20;
+// MP3 is about 6 times smaller, but not every built-in browser plays it
+const FORMAT = document.createElement('audio').canPlayType('audio/mpeg') ? 'mp3' : 'wav';
 // crypto.randomUUID is missing on plain http pages
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
@@ -163,14 +165,14 @@ function newClip(text) {
     async finish() {
       if (!blobs.length) return;
       const link = document.createElement('a');
-      let type = 'mp3';
+      let type = FORMAT;
       full = blobs[0];
       if (blobs.length > 1) {
         try {
           full = await joinPieces(blobs);
           type = 'wav';
         } catch (error) {
-          full = new Blob(blobs, { type: 'audio/mpeg' });
+          full = new Blob(blobs, { type: blobs[0].type });
         }
       }
       link.href = URL.createObjectURL(full);
@@ -223,7 +225,7 @@ $('form').addEventListener('submit', async e => {
   try {
     for (const piece of pieces) {
       current = { id: newId(), text: piece, started: false };
-      const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id: current.id, text: piece, speed, seed, format: 'mp3' }) });
+      const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id: current.id, text: piece, speed, seed, format: FORMAT }) });
       current = null;
       if (response.status === 401) {
         $('token-box').hidden = false;
