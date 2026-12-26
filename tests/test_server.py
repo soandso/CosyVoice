@@ -67,7 +67,8 @@ def test_returns_mp3(url):
     assert post(url, json.dumps({'text': '你好', 'format': []}))[0] == 400
 
 
-@pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}',
+@pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}', '{"text": "a", "seed": -1}',
+                                  '{"text": "a", "seed": 4294967296}', '{"text": "a", "seed": 1e999}', '[' * 60000,
                                   '{"text": "a", "id": 1}', '{"text": "a", "id": "a/b"}'])
 def test_rejects_bad_body(url, body):
     assert post(url, body)[0] in (400, 413)
@@ -216,3 +217,18 @@ def test_android_app_download(url, monkeypatch, tmp_path):
     headers, body = get(base + 'speak-cantonese.apk')
     assert headers.get_content_type() == 'application/vnd.android.package-archive' and body == apk.read_bytes()
     assert json.loads(get(base + 'health')[1])['android_app'] is True
+
+
+def test_skips_client_that_left(url, monkeypatch):
+    spoken, speak = [], Handler.tts.speak
+    monkeypatch.setattr(Handler.tts, 'speak', lambda text, *args: (spoken.append(text), speak(text, *args))[1])
+    worker = threading.Thread(target=post, args=(url, '{"text": "slow"}'))
+    worker.start()
+    assert Handler.tts.started.wait(10)
+    body = b'{"text": "gone"}'
+    with socket.create_connection(url.split('/')[2].split(':')) as client:
+        client.sendall(b'POST /tts HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+    Handler.tts.finish.set()
+    worker.join()
+    assert post(url, '{"text": "last"}')[0] == 200
+    assert spoken == ['slow', 'last']

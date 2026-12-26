@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import re
+import select
+import socket
 import sys
 import threading
 import zipfile
@@ -110,6 +112,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith('/progress/'):
             super().log_request(code, size)
 
+    def client_left(self):
+        # a client that hung up while it waited for its turn needs no speech
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def do_GET(self):
         # a form sent before the page's script has loaded asks for /?
         if self.path.split('?')[0] == '/':
@@ -152,17 +161,20 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(body)
             text, speed, seed = request['text'], float(request.get('speed', 1.0)), int(request.get('seed', 0))
             request_id, audio_format = request.get('id'), request.get('format', 'wav')
-            if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0:
+            if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0 or not 0 <= seed < 2 ** 32:
                 raise ValueError
             if audio_format not in FORMATS:
                 raise ValueError
             if request_id is not None and not re.fullmatch('[0-9A-Za-z-]{1,64}', request_id):
                 raise ValueError
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0, "format": "wav" or "mp3"}')
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0 to 4294967295, "format": "wav" or "mp3"}')
         try:
             # one sentence at a time, the card has memory for one
             with self.lock:
+                if self.client_left():
+                    self.close_connection = True
+                    return None
                 Handler.current = request_id
                 try:
                     speech = self.tts.speak(text, speed, seed)

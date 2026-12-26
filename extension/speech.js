@@ -1,19 +1,36 @@
 // Shared by the player and the settings page.
 const MAX_CHUNK = 80;
 
+/** Cut a sentence that is too long, after a comma where there is one. */
+function cutLong(sentence) {
+  const parts = [];
+  while (sentence.length > MAX_CHUNK) {
+    const comma = Math.max(...[...'，、,：:'].map(mark => sentence.lastIndexOf(mark, MAX_CHUNK - 1)));
+    let end = comma > 0 ? comma + 1 : MAX_CHUNK;
+    // do not cut a character that takes two code units in half
+    if (/[\uD800-\uDBFF]/.test(sentence[end - 1])) end -= 1;
+    parts.push(sentence.slice(0, end));
+    sentence = sentence.slice(end);
+  }
+  return [...parts, sentence];
+}
+
 /** Split text into pieces of whole sentences, so speech can start before all of it is made. */
 function splitText(text) {
-  const sentences = text.replace(/\s+/g, ' ').match(/[^。！？!?；;]+[。！？!?；;]*[」』”’）)]*/gu) || [];
   const chunks = [];
-  let current = '';
-  for (let sentence of sentences) {
-    if (current && current.length + sentence.length > MAX_CHUNK) {
-      chunks.push(current);
-      current = '';
+  // a line break ends a sentence, or a title would run into the text below it
+  for (const line of text.split(/[\r\n]+/)) {
+    const sentences = line.replace(/\s+/g, ' ').match(/[^。！？!?；;]+[。！？!?；;]*[」』”’）)]*/gu) || [];
+    let current = '';
+    for (const part of sentences.flatMap(cutLong)) {
+      if (current && current.length + part.length > MAX_CHUNK) {
+        chunks.push(current);
+        current = '';
+      }
+      current += part;
     }
-    current += sentence;
+    chunks.push(current);
   }
-  if (current) chunks.push(current);
   return chunks.map(chunk => chunk.trim()).filter(chunk => /[\p{L}\p{N}]/u.test(chunk));
 }
 
