@@ -55,7 +55,7 @@ def test_returns_wav(url):
 
 
 @pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}',
-                                 '{"text": "a", "id": 1}', '{"text": "a", "id": "a/b"}'])
+                                  '{"text": "a", "id": 1}', '{"text": "a", "id": "a/b"}'])
 def test_rejects_bad_body(url, body):
     assert post(url, body)[0] in (400, 413)
 
