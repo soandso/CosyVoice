@@ -29,6 +29,8 @@ IDLE_TIMEOUT = 120  # seconds an answered client may take to ask again or hang u
 SEND_TIMEOUT = 300  # seconds for sending one clip, connections can be slow
 FORMATS = {'wav': 'audio/wav', 'mp3': 'audio/mpeg'}
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yue_page.html')
+# the Android app is offered on the page when this file exists
+APK = os.environ.get('YUE_TTS_APK') or os.path.expanduser('~/.local/share/yue-tts/speak-cantonese.apk')
 EXTENSION = os.path.join(os.path.dirname(PAGE), 'extension')
 PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; "
                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -57,7 +59,6 @@ class Handler(BaseHTTPRequestHandler):
         # NOTE let the client hang up first. A relay in between, such as a Tailscale subnet router, can lose
         # the end of an answer when the server closes right after sending it
         try:
-            self.connection.settimeout(IDLE_TIMEOUT)
             left = 16 * MAX_BODY
             while left > 0:
                 data = self.rfile.read1(MAX_BODY)
@@ -83,7 +84,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.connection.settimeout(SEND_TIMEOUT)
         self.wfile.write(body)
-        self.connection.settimeout(IDLE_TIMEOUT)
+        # a relay takes a large answer at once and passes it on slowly, so allow for 20 KB a second
+        self.connection.settimeout(IDLE_TIMEOUT + len(body) / 20000)
 
     def authorized(self):
         sent = self.headers.get('Authorization', '')
@@ -118,8 +120,11 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[0-9A-Za-z.-]+(:[0-9]+)?', host):
                 return self.reply(400, b'unexpected address')
             return self.reply(200, pack_extension('http://' + host), 'application/zip')
+        if self.path == '/speak-cantonese.apk' and os.path.isfile(APK):
+            with open(APK, 'rb') as f:
+                return self.reply(200, f.read(), 'application/vnd.android.package-archive')
         if self.path == '/health':
-            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token)}).encode(), 'application/json')
+            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token), 'android_app': os.path.isfile(APK)}).encode(), 'application/json')
         if self.path.startswith('/progress/'):
             if self.refused():
                 return None

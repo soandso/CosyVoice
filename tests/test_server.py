@@ -103,10 +103,11 @@ def get(url, **headers):
 
 
 def test_page_and_health(url, monkeypatch):
+    monkeypatch.setattr(yue_server, 'APK', '')
     base = url[:-len('tts')]
     headers, body = get(base)
     assert headers.get_content_type() == 'text/html' and "default-src 'none'" in headers['Content-Security-Policy'] and b'<textarea' in body
-    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False}
+    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False, 'android_app': False}
     assert get(base + '?')[1] == body
     headers, packed = get(base, **{'Accept-Encoding': 'gzip, deflate'})
     assert headers['Content-Encoding'] == 'gzip' and gzip.decompress(packed) == body and len(packed) < len(body) / 2
@@ -203,3 +204,15 @@ def test_client_hangs_up_first(url, monkeypatch, request_line):
         # a client that never hangs up is dropped in the end
         client.settimeout(5)
         assert client.recv(1) == b''
+
+
+def test_android_app_download(url, monkeypatch, tmp_path):
+    base, apk = url[:-len('tts')], tmp_path / 'app.apk'
+    monkeypatch.setattr(yue_server, 'APK', str(apk))
+    with pytest.raises(urllib.error.HTTPError) as error:
+        get(base + 'speak-cantonese.apk')
+    assert error.value.code == 404
+    apk.write_bytes(b'PK' + bytes(1000))
+    headers, body = get(base + 'speak-cantonese.apk')
+    assert headers.get_content_type() == 'application/vnd.android.package-archive' and body == apk.read_bytes()
+    assert json.loads(get(base + 'health')[1])['android_app'] is True
