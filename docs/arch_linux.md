@@ -36,6 +36,8 @@ The first start downloads about 4 GB of model files.
 
 ## Use it
 
+Open <http://127.0.0.1:50050> in a browser, type some Cantonese and press **Speak**. Or from a terminal:
+
 ```sh
 curl -H 'Content-Type: application/json' -d '{"text": "唔該，請問去中環點行呀？"}' http://127.0.0.1:50050/tts -o out.wav
 pw-play out.wav
@@ -51,13 +53,15 @@ On the computer that runs the service, make a token:
 
 Add `--host` and the address to listen on to `ExecStart` in the service file. Use the machine's Tailscale address to accept only your Tailscale network, or `0.0.0.0` for every network it is on. The server refuses to start on a network address without a token. Then run `systemctl --user daemon-reload` and `systemctl --user restart yue-tts`.
 
-From the other computer, with `HOST` and `TOKEN` set to yours:
+From the other computer, open `http://HOST:50050` in a browser and enter the token once. Or from a terminal, with `HOST` and `TOKEN` set to yours:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"text": "你好"}' "http://$HOST:50050/tts" -o out.wav
 ```
 
 The server does not encrypt traffic. Tailscale does, so prefer it, and do not open the port to the internet.
+
+To speak text from web pages, add the [Chrome extension](chrome_extension.md).
 
 ## Without an Arc card
 

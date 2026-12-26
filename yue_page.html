@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cantonese speech</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f5f1; --card: #fff; --ink: #1f2421; --soft: #5d655f; --line: #d5d6cf; --accent: #0b6b50; --on-accent: #fff; --bad: #a32a1c; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161a18; --card: #1f2522; --ink: #ecefeb; --soft: #a3ada6; --line: #39423d; --accent: #63c9a5; --on-accent: #10201a; --bad: #ff9a8a; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1rem; }
+h1 { font-size: 1.5rem; margin: 0 0 1.25rem; }
+label { display: block; font-weight: 600; margin-bottom: .35rem; }
+textarea, input { width: 100%; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .65rem .75rem; }
+textarea { font-size: 1.25rem; min-height: 8rem; resize: vertical; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; margin-top: 1rem; }
+.row > div { flex: 1 1 9rem; }
+input[type=range] { padding: 0; height: 2.75rem; border: 0; background: none; accent-color: var(--accent); }
+button { font: inherit; font-weight: 600; min-height: 2.75rem; padding: 0 1.5rem; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+#token-box { margin-bottom: 1.25rem; }
+#status { min-height: 1.5rem; margin: 1rem 0; color: var(--soft); }
+#status.bad { color: var(--bad); }
+.hint { color: var(--soft); font-size: .875rem; margin: .35rem 0 0; }
+ol { list-style: none; margin: 0; padding: 0; }
+li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; margin-bottom: .75rem; }
+li p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+li audio { width: 100%; display: block; }
+li a { display: inline-block; padding: .5rem 0 0; color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<h1>Cantonese speech</h1>
+<form id="form">
+  <div id="token-box" hidden>
+    <label for="token">Access token</label>
+    <input id="token" type="password" autocomplete="off">
+    <p class="hint">The YUE_TTS_TOKEN value set on the server. This browser remembers it.</p>
+  </div>
+  <label for="text">Text to speak</label>
+  <textarea id="text" lang="zh-HK" maxlength="5000" required>今日天氣好好，不如出去行下啦。</textarea>
+  <p class="hint">Press Ctrl+Enter to speak.</p>
+  <div class="row">
+    <div><label for="speed">Speed: <output id="speed-value" for="speed">1.0</output>×</label><input id="speed" type="range" min="0.5" max="2" step="0.1" value="1"></div>
+    <div><label for="seed">Take</label><input id="seed" type="number" min="0" max="9999" step="1" value="0" required aria-describedby="seed-hint"></div>
+    <button id="speak">Speak</button>
+  </div>
+  <p class="hint" id="seed-hint">Change the take number to hear a different reading of the same text.</p>
+</form>
+<p id="status" role="status"></p>
+<ol id="clips" aria-label="Clips"></ol>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const say = (message, bad = false) => { $('status').textContent = message; $('status').classList.toggle('bad', bad); };
+const KEEP = 20;
+
+$('token').value = localStorage.getItem('yue-tts-token') || '';
+$('speed').addEventListener('input', () => { $('speed-value').textContent = Number($('speed').value).toFixed(1); });
+$('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('form').requestSubmit($('speak')); } });
+fetch('health').then(r => r.json()).then(h => { $('token-box').hidden = !h.token_required; }).catch(() => say('The speech server is not answering.', true));
+
+function addClip(text, blob) {
+  const item = document.createElement('li'), line = document.createElement('p'), audio = document.createElement('audio'), link = document.createElement('a');
+  line.textContent = text;
+  line.lang = 'zh-HK';
+  audio.controls = true;
+  audio.src = link.href = URL.createObjectURL(blob);
+  link.download = 'cantonese-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.wav';
+  link.textContent = 'Download';
+  item.append(line, audio, link);
+  $('clips').prepend(item);
+  while ($('clips').children.length > KEEP) {
+    URL.revokeObjectURL($('clips').lastChild.querySelector('audio').src);
+    $('clips').lastChild.remove();
+  }
+  audio.play().catch(() => {});
+}
+
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  if ($('speak').disabled) return;
+  const text = $('text').value.trim(), token = $('token').value.trim();
+  if (!text) return say('Type something to speak first.', true);
+  $('speak').disabled = true;
+  const start = Date.now(), seconds = () => Math.round((Date.now() - start) / 1000);
+  say('Making speech…');
+  const timer = setInterval(() => say('Making speech… ' + seconds() + 's'), 1000);
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const response = await fetch('tts', { method: 'POST', headers, body: JSON.stringify({ text, speed: Number($('speed').value), seed: Number($('seed').value) }) });
+    clearInterval(timer);
+    if (response.ok) {
+      if (token) localStorage.setItem('yue-tts-token', token);
+      addClip(text, await response.blob());
+      say('Done in ' + seconds() + 's.');
+    } else if (response.status === 401) {
+      $('token-box').hidden = false;
+      $('token').focus();
+      say('The access token is missing or wrong.', true);
+    } else {
+      say('No speech was made: ' + await response.text() + '.', true);
+    }
+  } catch (error) {
+    say('The speech server is not answering.', true);
+  } finally {
+    clearInterval(timer);
+    $('speak').disabled = false;
+  }
+});
+</script>
+</body>
+</html>

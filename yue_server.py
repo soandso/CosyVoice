@@ -3,6 +3,7 @@
 python yue_server.py --prompt-wav my_voice.wav
 curl -H 'Content-Type: application/json' -d '{"text": "你好"}' http://127.0.0.1:50050/tts -o out.wav
 
+Open http://127.0.0.1:50050 in a browser for a page to type into.
 To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send "Authorization: Bearer <token>".
 """
 import argparse
@@ -20,6 +21,9 @@ from yue_tts import YueTTS, add_model_args
 
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
+PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yue_page.html')
+PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; "
+               "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -30,6 +34,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if content_type.startswith('text/html'):
+            self.send_header('Content-Security-Policy', PAGE_POLICY)
+            self.send_header('Cache-Control', 'no-cache')
         self.end_headers()
         self.wfile.write(body)
 
@@ -37,8 +45,18 @@ class Handler(BaseHTTPRequestHandler):
         sent = self.headers.get('Authorization', '')
         return not self.token or hmac.compare_digest(sent.encode('utf-8', 'replace'), 'Bearer {}'.format(self.token).encode())
 
+    def local_name(self):
+        # NOTE without a token, only answer to a local name, so a site cannot reach the server by pointing its own domain at 127.0.0.1
+        host = self.headers.get('Host', '').rsplit(':', 1)[0]
+        return host == 'localhost' or (host.startswith('127.') and host.replace('.', '').isdigit())
+
     def do_GET(self):
-        self.reply(200, b'ok') if self.path == '/health' else self.reply(404, b'not found')
+        if self.path == '/':
+            with open(PAGE, 'rb') as f:
+                return self.reply(200, f.read(), 'text/html; charset=utf-8')
+        if self.path == '/health':
+            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token)}).encode(), 'application/json')
+        self.reply(404, b'not found')
 
     def do_POST(self):
         import soundfile
@@ -46,6 +64,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, b'not found')
         if not self.authorized():
             return self.reply(401, b'missing or wrong token')
+        if not self.token and not self.local_name():
+            return self.reply(403, b'use 127.0.0.1 or localhost')
         # NOTE a web page cannot send this type to another origin without asking first, so sites you visit cannot use the server
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'send application/json')
