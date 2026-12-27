@@ -304,13 +304,18 @@ class TritonPythonModel:
         speech_feat = speech_feat.unsqueeze(dim=0)
         return speech_feat
 
-    def _llm_gen_thread(self, generated_ids_iter, semantic_token_ids_arr, llm_is_done_flag):
-        for generated_ids in generated_ids_iter:
-            generated_ids = generated_ids.tolist()
-            if len(generated_ids) == 0:
-                break
-            semantic_token_ids_arr.extend(generated_ids)
-        llm_is_done_flag[0] = True
+    def _llm_gen_thread(self, generated_ids_iter, semantic_token_ids_arr, llm_is_done_flag, llm_errors):
+        try:
+            for generated_ids in generated_ids_iter:
+                generated_ids = generated_ids.tolist()
+                if len(generated_ids) == 0:
+                    break
+                semantic_token_ids_arr.extend(generated_ids)
+        except BaseException as e:
+            llm_errors.append(e)
+        finally:
+            # NOTE without this an error here leaves execute waiting forever
+            llm_is_done_flag[0] = True
 
     def execute(self, requests):
         """Execute inference on the batched requests.
@@ -370,11 +375,11 @@ class TritonPythonModel:
                 response_sender = request.get_response_sender()
 
                 semantic_token_ids_arr = []
-                llm_is_done_flag = [False]
+                llm_is_done_flag, llm_errors = [False], []
 
                 llm_thread = threading.Thread(
                     target=self._llm_gen_thread,
-                    args=(generated_ids_iter, semantic_token_ids_arr, llm_is_done_flag)
+                    args=(generated_ids_iter, semantic_token_ids_arr, llm_is_done_flag, llm_errors)
                 )
 
                 llm_thread.start()
@@ -428,13 +433,18 @@ class TritonPythonModel:
                     else:
                         time.sleep(0.02)
 
+                llm_thread.join()
+                if llm_errors:
+                    raise llm_errors[0]
                 this_tts_speech_token = torch.tensor(semantic_token_ids_arr).unsqueeze(dim=0).to(torch.int32).to(self.device)
-                sub_tts_speech = self.forward_token2wav(this_tts_speech_token, token2wav_request_id, prompt_speech_tokens, prompt_speech_feat, prompt_spk_embedding, token_offset, True)
+                sub_tts_speech = self.forward_token2wav(
+                    this_tts_speech_token, token2wav_request_id, prompt_speech_tokens,
+                    prompt_speech_feat, prompt_spk_embedding, token_offset, True
+                )
                 audio_tensor = pb_utils.Tensor.from_dlpack("waveform", to_dlpack(sub_tts_speech))
                 inference_response = pb_utils.InferenceResponse(output_tensors=[audio_tensor])
                 response_sender.send(inference_response)
 
-                llm_thread.join()
                 response_sender.send(flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL)
                 self.logger.log_info("send tritonserver_response_complete_final to end")
             else:

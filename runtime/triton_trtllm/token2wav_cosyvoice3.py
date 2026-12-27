@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 
 # CosyVoice3 mel params from cosyvoice3.yaml (fmax=None, NOT 8000)
 mel_spectrogram = partial(matcha_mel_spectrogram,
-    n_fft=1920, num_mels=80, sampling_rate=24000,
-    hop_size=480, win_size=1920, fmin=0, fmax=None, center=False)
+                          n_fft=1920, num_mels=80, sampling_rate=24000,
+                          hop_size=480, win_size=1920, fmin=0, fmax=None, center=False)
 
 
 def convert_onnx_to_trt(trt_model, trt_kwargs, onnx_model, fp16, autocast_mode=False):
@@ -149,7 +149,7 @@ class CosyVoice3_Token2Wav(torch.nn.Module):
         if not os.path.exists(trt_path) or os.path.getsize(trt_path) == 0:
             trt_kwargs = self.get_trt_kwargs()
             convert_onnx_to_trt(trt_path, trt_kwargs, onnx_path,
-                               fp16=True, autocast_mode=self.autocast_mode)
+                                fp16=True, autocast_mode=self.autocast_mode)
         del self.flow.decoder.estimator
         import tensorrt as trt
         with open(trt_path, 'rb') as f:
@@ -272,9 +272,9 @@ class CosyVoice3_Token2Wav(torch.nn.Module):
             token_len = torch.tensor([len(generated_speech_tokens_list[i])]).to(self.device)
             prompt_token = torch.tensor([prompt_speech_tokens_list[i]]).to(self.device)
             prompt_token_len = torch.tensor([len(prompt_speech_tokens_list[i])]).to(self.device)
-            prompt_feat = prompt_mels_for_flow[i:i+1, :prompt_mels_lens_for_flow[i]].to(self.device)
-            prompt_feat_len = prompt_mels_lens_for_flow[i:i+1].to(self.device)
-            embedding = spk_emb_for_flow[i:i+1].to(self.device)
+            prompt_feat = prompt_mels_for_flow[i:i + 1, :prompt_mels_lens_for_flow[i]].to(self.device)
+            prompt_feat_len = prompt_mels_lens_for_flow[i:i + 1].to(self.device)
+            embedding = spk_emb_for_flow[i:i + 1].to(self.device)
 
             # CausalMaskedDiffWithDiT.inference returns mel already without prompt portion
             with torch.cuda.amp.autocast(self.fp16):
@@ -302,8 +302,8 @@ class CosyVoice3_Token2Wav(torch.nn.Module):
         return generated_wavs
 
     def forward_stream(self, generated_speech_tokens, prompt_speech_tokens,
-                        prompt_feat, embedding,
-                        token_hop_len=25, stream_scale_factor=2, token_max_hop_len=100):
+                       prompt_feat, embedding,
+                       token_hop_len=25, stream_scale_factor=2, token_max_hop_len=100):
         """Streaming token2wav for a single sample: process tokens in chunks."""
         prompt_token = torch.tensor([prompt_speech_tokens]).to(self.device)
         prompt_token_len = torch.tensor([len(prompt_speech_tokens)]).to(self.device)
@@ -396,8 +396,8 @@ class CosyVoice3_Token2Wav(torch.nn.Module):
         if streaming:
             generated_wavs = []
             for i in range(len(generated_speech_tokens_list)):
-                prompt_feat = prompt_mels_for_flow[i:i+1, :prompt_mels_lens_for_flow[i]]
-                embedding = spk_emb_for_flow[i:i+1]
+                prompt_feat = prompt_mels_for_flow[i:i + 1, :prompt_mels_lens_for_flow[i]]
+                embedding = spk_emb_for_flow[i:i + 1]
                 wav = self.forward_stream(
                     generated_speech_tokens_list[i],
                     prompt_speech_tokens_list[i],

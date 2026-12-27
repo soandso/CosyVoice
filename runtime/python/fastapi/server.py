@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import io
 import os
 import sys
 import argparse
@@ -25,7 +26,6 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append('{}/../../..'.format(ROOT_DIR))
 sys.path.append('{}/../../../third_party/Matcha-TTS'.format(ROOT_DIR))
 from cosyvoice.cli.cosyvoice import AutoModel
-from cosyvoice.utils.file_utils import load_wav
 
 app = FastAPI()
 # set cross region allowance
@@ -53,16 +53,18 @@ async def inference_sft(tts_text: str = Form(), spk_id: str = Form()):
 @app.get("/inference_zero_shot")
 @app.post("/inference_zero_shot")
 async def inference_zero_shot(tts_text: str = Form(), prompt_text: str = Form(), prompt_wav: UploadFile = File()):
-    prompt_speech_16k = load_wav(prompt_wav.file, 16000)
-    model_output = cosyvoice.inference_zero_shot(tts_text, prompt_text, prompt_speech_16k)
+    # NOTE keep a copy, the upload is closed before the speech is made
+    prompt_wav = io.BytesIO(await prompt_wav.read())
+    model_output = cosyvoice.inference_zero_shot(tts_text, prompt_text, prompt_wav)
     return StreamingResponse(generate_data(model_output))
 
 
 @app.get("/inference_cross_lingual")
 @app.post("/inference_cross_lingual")
 async def inference_cross_lingual(tts_text: str = Form(), prompt_wav: UploadFile = File()):
-    prompt_speech_16k = load_wav(prompt_wav.file, 16000)
-    model_output = cosyvoice.inference_cross_lingual(tts_text, prompt_speech_16k)
+    # NOTE keep a copy, the upload is closed before the speech is made
+    prompt_wav = io.BytesIO(await prompt_wav.read())
+    model_output = cosyvoice.inference_cross_lingual(tts_text, prompt_wav)
     return StreamingResponse(generate_data(model_output))
 
 
@@ -76,8 +78,9 @@ async def inference_instruct(tts_text: str = Form(), spk_id: str = Form(), instr
 @app.get("/inference_instruct2")
 @app.post("/inference_instruct2")
 async def inference_instruct2(tts_text: str = Form(), instruct_text: str = Form(), prompt_wav: UploadFile = File()):
-    prompt_speech_16k = load_wav(prompt_wav.file, 16000)
-    model_output = cosyvoice.inference_instruct2(tts_text, instruct_text, prompt_speech_16k)
+    # NOTE keep a copy, the upload is closed before the speech is made
+    prompt_wav = io.BytesIO(await prompt_wav.read())
+    model_output = cosyvoice.inference_instruct2(tts_text, instruct_text, prompt_wav)
     return StreamingResponse(generate_data(model_output))
 
 

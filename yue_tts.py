@@ -5,6 +5,7 @@ python yue_tts.py --text '今日天氣好好，不如出去行下啦。' --promp
 import argparse
 import logging
 import os
+import re
 import sys
 import time
 
@@ -30,6 +31,13 @@ def add_model_args(parser):
 def format_instruct(instruct):
     # NOTE CosyVoice2 needs this token after the instruction, otherwise the instruction itself may be read out
     return instruct if instruct.endswith(END_OF_PROMPT) else instruct + END_OF_PROMPT
+
+
+def clean_text(text):
+    # NOTE <|...|> are control tokens of the model, text to speak must not contain them
+    text = re.sub(r'<\|.*?\|>', ' ', text)
+    # read a Hong Kong phone number digit by digit, not as two numbers in thousands
+    return re.sub(r'(?<![\d.,$-])[2-9]\d{3} \d{4}(?![\d.,]*\d)', lambda m: ''.join('零一二三四五六七八九'[int(i)] for i in m.group() if i != ' '), text)
 
 
 def trim_silence(speech, sample_rate, pad=0.15):
@@ -113,6 +121,10 @@ class YueTTS:
         # read the voice recording once, not for every sentence
         self.cosyvoice.add_zero_shot_spk(format_instruct(args.instruct), args.prompt_wav, 'voice')
         self.progress = Progress(self.cosyvoice.model)
+        self.convert = str
+        if not args.keep_simplified:
+            from opencc import OpenCC
+            self.convert = OpenCC('s2t').convert
 
     def warm_up(self):
         if self.cosyvoice.model.flow.pad_lengths:
@@ -124,15 +136,16 @@ class YueTTS:
         """Return mono float32 samples, empty if there is nothing to say."""
         import numpy as np
         from cosyvoice.utils.common import set_all_random_seed
-        if not self.args.keep_simplified:
-            from opencc import OpenCC
-            text = OpenCC('s2t').convert(text)
-        self.progress.start(list(self.cosyvoice.frontend.text_normalize(text, split=True)))
+        pieces = self.cosyvoice.frontend.text_normalize(self.convert(clean_text(text)), split=True)
+        # NOTE a second time, numbers and dates are written out in simplified characters
+        pieces = [self.convert(i) for i in pieces if i.strip()]
+        self.progress.start(pieces)
         set_all_random_seed(seed)
-        outputs = self.cosyvoice.inference_instruct2(text, format_instruct(self.args.instruct), self.args.prompt_wav, zero_shot_spk_id='voice', speed=speed)
         chunks = []
-        for i in outputs:
-            chunks.append(trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate))
+        for piece in pieces:
+            for i in self.cosyvoice.inference_instruct2(piece, format_instruct(self.args.instruct), self.args.prompt_wav, zero_shot_spk_id='voice',
+                                                        speed=speed, text_frontend=False):
+                chunks.append(trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate))
             self.progress.finish_piece()
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 

@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import io
 import os
 import sys
 from concurrent import futures
@@ -20,7 +21,7 @@ import cosyvoice_pb2_grpc
 import logging
 logging.getLogger('matplotlib').setLevel(logging.WARNING)
 import grpc
-import torch
+import soundfile
 import numpy as np
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append('{}/../../..'.format(ROOT_DIR))
@@ -29,6 +30,13 @@ from cosyvoice.cli.cosyvoice import AutoModel
 
 logging.basicConfig(level=logging.DEBUG,
                     format='%(asctime)s %(levelname)s %(message)s')
+
+
+def pcm_to_wav(prompt_audio):
+    # clients send 16kHz 16bit mono samples, the frontend reads a wav file
+    wav = io.BytesIO()
+    soundfile.write(wav, np.frombuffer(prompt_audio, dtype=np.int16), 16000, format='WAV')
+    return wav
 
 
 class CosyVoiceServiceImpl(cosyvoice_pb2_grpc.CosyVoiceServicer):
@@ -42,16 +50,13 @@ class CosyVoiceServiceImpl(cosyvoice_pb2_grpc.CosyVoiceServicer):
             model_output = self.cosyvoice.inference_sft(request.sft_request.tts_text, request.sft_request.spk_id)
         elif request.HasField('zero_shot_request'):
             logging.info('get zero_shot inference request')
-            prompt_speech_16k = torch.from_numpy(np.array(np.frombuffer(request.zero_shot_request.prompt_audio, dtype=np.int16))).unsqueeze(dim=0)
-            prompt_speech_16k = prompt_speech_16k.float() / (2**15)
             model_output = self.cosyvoice.inference_zero_shot(request.zero_shot_request.tts_text,
                                                               request.zero_shot_request.prompt_text,
-                                                              prompt_speech_16k)
+                                                              pcm_to_wav(request.zero_shot_request.prompt_audio))
         elif request.HasField('cross_lingual_request'):
             logging.info('get cross_lingual inference request')
-            prompt_speech_16k = torch.from_numpy(np.array(np.frombuffer(request.cross_lingual_request.prompt_audio, dtype=np.int16))).unsqueeze(dim=0)
-            prompt_speech_16k = prompt_speech_16k.float() / (2**15)
-            model_output = self.cosyvoice.inference_cross_lingual(request.cross_lingual_request.tts_text, prompt_speech_16k)
+            model_output = self.cosyvoice.inference_cross_lingual(request.cross_lingual_request.tts_text,
+                                                                  pcm_to_wav(request.cross_lingual_request.prompt_audio))
         else:
             logging.info('get instruct inference request')
             model_output = self.cosyvoice.inference_instruct(request.instruct_request.tts_text,
