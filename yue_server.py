@@ -9,6 +9,7 @@ To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send 
 """
 import argparse
 import gzip
+import hashlib
 import hmac
 import io
 import ipaddress
@@ -133,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(APK, 'rb') as f:
                 return self.reply(200, f.read(), 'application/vnd.android.package-archive')
         if self.path == '/health':
-            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token), 'android_app': os.path.isfile(APK)}).encode(), 'application/json')
+            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token), 'android_app': os.path.isfile(APK), 'android_app_sha256': app_sha256()}).encode(), 'application/json')
         if self.path.startswith('/progress/'):
             if self.refused():
                 return None
@@ -188,6 +189,15 @@ class Handler(BaseHTTPRequestHandler):
         clip = io.BytesIO()
         soundfile.write(clip, speech, self.tts.sample_rate, format=audio_format.upper())
         self.reply(200, clip.getvalue(), FORMATS[audio_format])
+
+
+def app_sha256():
+    """Return the checksum of the Android app on offer, or None. The app compares it with its own to find updates."""
+    try:
+        with open(APK, 'rb') as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def check_access(host, token):
