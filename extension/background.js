@@ -17,7 +17,7 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 });
 
 function show(state, message) {
-  const badge = { working: '…', playing: '▶', error: '!' }[state] || '';
+  const badge = { working: '…', playing: '▶', paused: 'Ⅱ', error: '!' }[state] || '';
   chrome.action.setBadgeBackgroundColor({ color: state === 'error' ? '#a32a1c' : '#0b6b50' });
   chrome.action.setBadgeTextColor({ color: '#ffffff' });
   chrome.action.setBadgeText({ text: badge });
@@ -33,7 +33,13 @@ async function openPlayer() {
   await opening;
 }
 
-async function speak(text) {
+/** Show the player on the page. Chrome does not allow this on its own pages, there the icon has to do. */
+async function openOverlay(tab) {
+  if (!tab || tab.id < 0) return false;
+  return chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['overlay.js'] }).then(() => true, () => false);
+}
+
+async function speak(text, tab) {
   if (!HAS_CHINESE.test(text)) return show('error', 'the selection has no Chinese text');
   const { server, token = '', speed = 1 } = await chrome.storage.local.get(['server', 'token', 'speed']);
   if (!server || !await chrome.permissions.contains({ origins: [hostPattern(server)] })) {
@@ -42,7 +48,8 @@ async function speak(text) {
   }
   show('working', 'making speech');
   await openPlayer();
-  await chrome.runtime.sendMessage({ target: 'player', type: 'speak', text, server, token, speed });
+  const overlay = await openOverlay(tab);
+  await chrome.runtime.sendMessage({ target: 'player', type: 'speak', text, server, token, speed, overlay });
 }
 
 async function stop() {
@@ -52,14 +59,14 @@ async function stop() {
 
 const report = error => show('error', error.message);
 
-chrome.contextMenus.onClicked.addListener(info => {
-  (info.menuItemId === 'stop' ? stop() : speak(info.selectionText || '')).catch(report);
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  (info.menuItemId === 'stop' ? stop() : speak(info.selectionText || '', tab)).catch(report);
 });
 
 // Clicking the icon stops speech, or opens the settings when nothing is playing.
 chrome.action.onClicked.addListener(async () => {
   const badge = await chrome.action.getBadgeText({});
-  if (badge === '…' || badge === '▶') return stop().catch(report);
+  if (['…', '▶', 'Ⅱ'].includes(badge)) return stop().catch(report);
   show('idle');
   chrome.runtime.openOptionsPage();
 });

@@ -9,10 +9,19 @@ Speaks selected Chinese text in Cantonese from the right-click menu. It sends th
 3. Choose **Load unpacked** and pick the `speak-cantonese` folder. You can also pick the `extension` folder of this repo.
 4. On the settings page that opens, check the server address and enter the token if the server uses one. Press **Save and test** and allow Chrome to reach that address.
 
+## Update
+
+Download the extension again, replace the files in the folder with the new ones, and press the reload arrow of **Speak Cantonese** on `chrome://extensions`. Your settings stay.
+
 ## Use
 
 - Select Chinese text on a page, right-click, and choose **Speak "…" in Cantonese**.
-- Click the toolbar icon to stop. When nothing is playing, the icon opens the settings.
-- The icon shows `…` while speech is being made, `▶` while it plays and `!` if something went wrong. Point at the icon to read the reason.
+- A box at the bottom of the page shows how far the speech is, then marks each word as it is spoken. It has buttons for pause, the previous and next sentence, and stop. Click a word to hear the text from there.
+- Click the toolbar icon to stop too. When nothing is playing, the icon opens the settings.
+- The icon shows `…` while speech is being made, `▶` while it plays, `Ⅱ` when it is paused and `!` if something went wrong. Point at the icon to read the reason.
 
-Long selections are spoken a few sentences at a time, so speech starts before all of it is ready. The server keeps the text it speaks in its log.
+Long selections are made sentence by sentence, so speech starts before all of it is ready. The server sends sound only, so the extension works out the time of each word from the pauses and the number of syllables. The mark can be a little early or late.
+
+Chrome does not let extensions add anything to its own pages, such as `chrome://` pages and the Chrome Web Store. There you hear the speech without the box. If you go to another page, the speech goes on and the box goes away.
+
+The server keeps the text it speaks in its log.

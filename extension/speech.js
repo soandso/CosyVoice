@@ -15,7 +15,7 @@ function cutLong(sentence) {
   return [...parts, sentence];
 }
 
-/** Split text into pieces of whole sentences, so speech can start before all of it is made. */
+/** Split text into pieces of whole sentences, so the first can play while the next is made. */
 function splitText(text) {
   const chunks = [];
   // a line break ends a sentence, or a title would run into the text below it
@@ -23,7 +23,9 @@ function splitText(text) {
     const sentences = line.replace(/\s+/g, ' ').match(/[^。！？!?；;]+[。！？!?；;]*[」』”’）)]*/gu) || [];
     let current = '';
     for (const part of sentences.flatMap(cutLong)) {
-      if (current && current.length + part.length > MAX_CHUNK) {
+      // very short sentences sound better together
+      const join = current.length < 10 || part.trim().length < 5;
+      if (current && (!join || current.length + part.length > MAX_CHUNK)) {
         chunks.push(current);
         current = '';
       }
@@ -34,12 +36,23 @@ function splitText(text) {
   return chunks.map(chunk => chunk.trim()).filter(chunk => /[\p{L}\p{N}]/u.test(chunk));
 }
 
-async function requestSpeech({ server, token, speed }, text, signal) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = 'Bearer ' + token;
+const authorization = token => token ? { Authorization: 'Bearer ' + token } : {};
+
+/** Return how far the server is with a request, or null if it does not say. */
+async function requestProgress({ server, token }, id, signal) {
+  try {
+    const response = await fetch(server + '/progress/' + id, { headers: authorization(token), signal });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function requestSpeech({ server, token, speed }, text, signal, id) {
+  const headers = { 'Content-Type': 'application/json', ...authorization(token) };
   let response;
   try {
-    response = await fetch(server + '/tts', { method: 'POST', headers, body: JSON.stringify({ text, speed, format: 'mp3' }), signal });
+    response = await fetch(server + '/tts', { method: 'POST', headers, body: JSON.stringify({ id, text, speed, format: 'mp3' }), signal });
   } catch (error) {
     if (error.name === 'AbortError') throw error;
     throw new Error('the speech server is not answering');
