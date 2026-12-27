@@ -8,6 +8,7 @@ Add "id": "abc" to the request to follow it at /progress/abc.
 To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send "Authorization: Bearer <token>".
 """
 import argparse
+import gzip
 import hmac
 import io
 import ipaddress
@@ -15,6 +16,8 @@ import json
 import logging
 import os
 import re
+import select
+import socket
 import sys
 import threading
 import zipfile
@@ -24,7 +27,12 @@ from yue_tts import YueTTS, add_model_args
 
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
+IDLE_TIMEOUT = 120  # seconds an answered client may take to ask again or hang up
+SEND_TIMEOUT = 300  # seconds for sending one clip, connections can be slow
+FORMATS = {'wav': 'audio/wav', 'mp3': 'audio/mpeg'}
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yue_page.html')
+# the Android app is offered on the page when this file exists
+APK = os.environ.get('YUE_TTS_APK') or os.path.expanduser('~/.local/share/yue-tts/speak-cantonese.apk')
 EXTENSION = os.path.join(os.path.dirname(PAGE), 'extension')
 PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src blob:; "
                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -45,17 +53,41 @@ class Handler(BaseHTTPRequestHandler):
     tts, token, lock = None, '', threading.Lock()
     current = None  # id of the request being spoken
     timeout = 30  # seconds a client may stall while sending its request
+    protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
+
+    def handle(self):
+        super().handle()
+        # NOTE let the client hang up first. A relay in between, such as a Tailscale subnet router, can lose
+        # the end of an answer when the server closes right after sending it
+        try:
+            left = 16 * MAX_BODY
+            while left > 0:
+                data = self.rfile.read1(MAX_BODY)
+                if not data:
+                    break
+                left -= len(data)
+        except OSError:
+            pass
 
     def reply(self, status, body, content_type='text/plain; charset=utf-8'):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
+        if content_type.startswith('text/html'):
+            self.send_header('Vary', 'Accept-Encoding')
+            if 'gzip' in self.headers.get('Accept-Encoding', ''):
+                body = gzip.compress(body)
+                self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options', 'nosniff')
         if content_type.startswith('text/html'):
             self.send_header('Content-Security-Policy', PAGE_POLICY)
             self.send_header('Cache-Control', 'no-cache')
         self.end_headers()
+        self.connection.settimeout(SEND_TIMEOUT)
         self.wfile.write(body)
+        # a relay takes a large answer at once and passes it on slowly, so allow for 20 KB a second
+        self.connection.settimeout(IDLE_TIMEOUT + len(body) / 20000)
 
     def authorized(self):
         sent = self.headers.get('Authorization', '')
@@ -80,8 +112,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith('/progress/'):
             super().log_request(code, size)
 
+    def client_left(self):
+        # a client that hung up while it waited for its turn needs no speech
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def do_GET(self):
-        if self.path == '/':
+        # a form sent before the page's script has loaded asks for /?
+        if self.path.split('?')[0] == '/':
             with open(PAGE, 'rb') as f:
                 return self.reply(200, f.read(), 'text/html; charset=utf-8')
         if self.path == '/speak-cantonese.zip':
@@ -89,8 +129,11 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[0-9A-Za-z.-]+(:[0-9]+)?', host):
                 return self.reply(400, b'unexpected address')
             return self.reply(200, pack_extension('http://' + host), 'application/zip')
+        if self.path == '/speak-cantonese.apk' and os.path.isfile(APK):
+            with open(APK, 'rb') as f:
+                return self.reply(200, f.read(), 'application/vnd.android.package-archive')
         if self.path == '/health':
-            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token)}).encode(), 'application/json')
+            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token), 'android_app': os.path.isfile(APK)}).encode(), 'application/json')
         if self.path.startswith('/progress/'):
             if self.refused():
                 return None
@@ -101,6 +144,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         import soundfile
+        # NOTE read the body before any answer, or the rest of it would be taken for the next request
+        length = self.headers.get('Content-Length', '')
+        if not length.isdecimal() or not 0 < int(length) <= MAX_BODY:
+            self.close_connection = True
+            return self.reply(413, b'body is empty or too large')
+        body = self.rfile.read(int(length))
         if self.path != '/tts':
             return self.reply(404, b'not found')
         if self.refused():
@@ -109,21 +158,23 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, b'send application/json')
         try:
-            length = int(self.headers.get('Content-Length', 0))
-            if not 0 < length <= MAX_BODY:
-                return self.reply(413, b'body is empty or too large')
-            request = json.loads(self.rfile.read(length))
+            request = json.loads(body)
             text, speed, seed = request['text'], float(request.get('speed', 1.0)), int(request.get('seed', 0))
-            request_id = request.get('id')
-            if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0:
+            request_id, audio_format = request.get('id'), request.get('format', 'wav')
+            if not isinstance(text, str) or not text.strip() or not 0.5 <= speed <= 2.0 or not 0 <= seed < 2 ** 32:
+                raise ValueError
+            if audio_format not in FORMATS:
                 raise ValueError
             if request_id is not None and not re.fullmatch('[0-9A-Za-z-]{1,64}', request_id):
                 raise ValueError
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0}')
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0 to 4294967295, "format": "wav" or "mp3"}')
         try:
             # one sentence at a time, the card has memory for one
             with self.lock:
+                if self.client_left():
+                    self.close_connection = True
+                    return None
                 Handler.current = request_id
                 try:
                     speech = self.tts.speak(text, speed, seed)
@@ -134,9 +185,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, b'synthesis failed, see the server log')
         if len(speech) == 0:
             return self.reply(400, b'nothing to say')
-        wav = io.BytesIO()
-        soundfile.write(wav, speech, self.tts.sample_rate, format='WAV')
-        self.reply(200, wav.getvalue(), 'audio/wav')
+        clip = io.BytesIO()
+        soundfile.write(clip, speech, self.tts.sample_rate, format=audio_format.upper())
+        self.reply(200, clip.getvalue(), FORMATS[audio_format])
 
 
 def check_access(host, token):

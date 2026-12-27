@@ -26,10 +26,13 @@ button:disabled { opacity: .55; cursor: default; }
 #token-box { margin-bottom: 1.25rem; }
 progress { display: block; width: 100%; height: .75rem; margin-top: 1.25rem; accent-color: var(--accent); }
 #status { min-height: 1.5rem; margin: 1rem 0; color: var(--soft); }
+/* only seen when the script below does not arrive within a few seconds */
+#loading { color: var(--bad); animation: appear 0s 3s both; }
+@keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
 #status.bad { color: var(--bad); }
 .hint { color: var(--soft); font-size: .875rem; margin: .35rem 0 0; }
 ol { list-style: none; margin: 0; padding: 0; }
-details { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+details { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 summary { font-weight: 600; cursor: pointer; }
 details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
 .button { display: inline-flex; align-items: center; font-weight: 600; min-height: 2.75rem; padding: 0 1.5rem; border-radius: 8px; background: var(--accent); color: var(--on-accent); text-decoration: none; }
@@ -54,11 +57,12 @@ details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
   <div class="row">
     <div><label for="speed">Speed: <output id="speed-value" for="speed">1.0</output>×</label><input id="speed" type="range" min="0.5" max="2" step="0.1" value="1"></div>
     <div><label for="seed">Take</label><input id="seed" type="number" min="0" max="9999" step="1" value="0" required aria-describedby="seed-hint"></div>
-    <button id="speak">Speak</button>
+    <button id="speak" disabled>Speak</button>
   </div>
   <p class="hint" id="seed-hint">Change the take number to hear a different reading of the same text.</p>
 </form>
 <progress id="bar" max="1" aria-label="Making speech" hidden></progress>
+<p id="loading">This page has not finished loading. If this message stays, reload the page.</p>
 <p id="status" role="status"></p>
 <ol id="clips" aria-label="Clips"></ol>
 <details>
@@ -72,95 +76,206 @@ details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
     <li>On the settings page that opens, this server's address is already filled in. Enter your access token if this server uses one, then press <strong>Save and test</strong>.</li>
   </ol>
 </details>
+<details id="android" hidden>
+  <summary>Speak text on your phone, with the Android app</summary>
+  <p>It needs Android 10 or later. Open this page on the phone, then:</p>
+  <a class="button" href="speak-cantonese.apk" download>Download the app</a>
+  <ol>
+    <li>Open the downloaded file. If your browser warns about the download, choose Keep.</li>
+    <li>If Android asks, allow your browser to install apps, then tap <strong>Install</strong>.</li>
+    <li>Open the app and enter this server's address, <code id="address"></code>, and your access token if this server uses one.</li>
+    <li>Press <strong>Save and test</strong> and allow notifications. The Stop button is in the notification.</li>
+  </ol>
+</details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const say = (message, bad = false) => { $('status').textContent = message; $('status').classList.toggle('bad', bad); };
 const KEEP = 20;
+// MP3 is about 6 times smaller, but not every built-in browser plays it
+const FORMAT = document.createElement('audio').canPlayType('audio/mpeg') ? 'mp3' : 'wav';
 // crypto.randomUUID is missing on plain http pages
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
 $('token').value = localStorage.getItem('yue-tts-token') || '';
 $('speed').addEventListener('input', () => { $('speed-value').textContent = Number($('speed').value).toFixed(1); });
 $('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('form').requestSubmit($('speak')); } });
-fetch('health').then(r => r.json()).then(h => { $('token-box').hidden = !h.token_required; }).catch(() => say('The speech server is not answering.', true));
+fetch('health').then(r => r.json()).then(h => { $('token-box').hidden = !h.token_required; $('android').hidden = !h.android_app; }).catch(() => say('The speech server is not answering.', true));
 
-function addClip(text, blob) {
-  const item = document.createElement('li'), line = document.createElement('p'), audio = document.createElement('audio'), link = document.createElement('a');
+/** Split text into pieces of whole sentences, so the first can play while the next is made. */
+function splitText(text) {
+  const pieces = [];
+  for (const sentence of text.match(/[^。！？!?；;\n]+[。！？!?；;\n]*[」』”’）)]*/gu) || []) {
+    const last = pieces.length - 1;
+    // very short sentences sound better together
+    if (last >= 0 && (pieces[last].length < 10 || sentence.trim().length < 5)) pieces[last] += sentence;
+    else pieces.push(sentence);
+  }
+  return pieces.map(piece => piece.trim()).filter(piece => /[\p{L}\p{N}]/u.test(piece));
+}
+
+/** Join the pieces into one WAV, for replay and download. */
+async function joinPieces(blobs) {
+  const rate = 24000, decoder = new OfflineAudioContext(1, 1, rate), parts = [];
+  for (const blob of blobs) parts.push((await decoder.decodeAudioData(await blob.arrayBuffer())).getChannelData(0));
+  return toWav(parts, rate);
+}
+
+function toWav(parts, rate = 24000) {
+  const count = parts.reduce((sum, part) => sum + part.length, 0);
+  const view = new DataView(new ArrayBuffer(44 + count * 2));
+  const word = (at, text) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  word(0, 'RIFF'); view.setUint32(4, 36 + count * 2, true); word(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  word(36, 'data'); view.setUint32(40, count * 2, true);
+  let at = 44;
+  for (const part of parts) for (const sample of part) { view.setInt16(at, Math.max(-1, Math.min(1, sample)) * 32767, true); at += 2; }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+/** A clip in the list that plays its pieces in order while more are being made. */
+function newClip(text) {
+  const item = document.createElement('li'), line = document.createElement('p'), audio = document.createElement('audio');
+  const blobs = [];
+  let next = 0, idle = true, full = null, problem = '';
   line.textContent = text;
   line.lang = 'zh-HK';
   audio.controls = true;
-  audio.src = link.href = URL.createObjectURL(blob);
-  link.download = 'cantonese-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.wav';
-  link.textContent = 'Download';
-  item.append(line, audio, link);
-  $('clips').prepend(item);
-  while ($('clips').children.length > KEEP) {
-    URL.revokeObjectURL($('clips').lastChild.querySelector('audio').src);
-    $('clips').lastChild.remove();
-  }
+  item.append(line, audio);
+  const fail = message => { problem = message; say(message, true); };
+
+  const load = blob => {
+    if (audio.src) URL.revokeObjectURL(audio.src);
+    audio.src = URL.createObjectURL(blob);
+  };
+  const advance = () => {
+    if (next < blobs.length) {
+      idle = false;
+      load(blobs[next++]);
+      audio.play().catch(error => {
+        if (error.name === 'NotAllowedError') fail('Ready. Your browser blocked automatic sound, so press play on the clip below.');
+      });
+    } else {
+      idle = true;
+      // everything was heard, so offer the whole clip for replay
+      if (full) { load(full); full = null; audio.onended = null; }
+    }
+  };
+  // phones allow sound only from a tap, so start this player with silence while the tap still counts
+  audio.src = URL.createObjectURL(toWav([new Float32Array(2400)]));
   audio.play().catch(() => {});
+  audio.onended = advance;
+  audio.onplaying = () => { problem = ''; };
+  audio.onerror = () => fail('Your browser could not play the audio (' + (audio.error.message || 'code ' + audio.error.code) + '). Try the download link.');
+
+  return {
+    get problem() { return problem; },
+    add(blob) {
+      if (!item.isConnected) $('clips').prepend(item);
+      while ($('clips').children.length > KEEP) $('clips').lastChild.remove();
+      blobs.push(blob);
+      if (idle) advance();
+    },
+    async finish() {
+      if (!blobs.length) return;
+      const link = document.createElement('a');
+      let type = FORMAT;
+      full = blobs[0];
+      if (blobs.length > 1) {
+        try {
+          full = await joinPieces(blobs);
+          type = 'wav';
+        } catch (error) {
+          full = new Blob(blobs, { type: blobs[0].type });
+        }
+      }
+      link.href = URL.createObjectURL(full);
+      link.download = 'cantonese-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + type;
+      link.textContent = 'Download';
+      item.append(link);
+      if (idle) advance();
+    }
+  };
 }
 
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   if ($('speak').disabled) return;
-  const text = $('text').value.trim(), token = $('token').value.trim();
-  if (!text) return say('Type something to speak first.', true);
+  const text = $('text').value.trim(), token = $('token').value.trim(), pieces = splitText(text);
+  if (!pieces.length) return say('Type something to speak first.', true);
   $('speak').disabled = true;
   const start = Date.now(), seconds = () => Math.round((Date.now() - start) / 1000);
-  const id = newId(), bar = $('bar');
-  let state = 'Making speech…', shown = 0, busy = false, started = false, finished = false;
   const headers = token ? { Authorization: 'Bearer ' + token } : {};
-  const update = () => say(state + ' ' + (shown ? Math.floor(shown * 100) + '% · ' : '') + seconds() + 's');
+  const speed = Number($('speed').value), seed = Number($('seed').value);
+  const total = pieces.reduce((sum, piece) => sum + piece.length, 0), bar = $('bar'), clip = newClip(text);
+  let state = 'Making speech…', done = 0, shown = 0, current = null, busy = false;
+  const update = () => { if (!clip.problem) say(state + ' ' + (shown ? Math.floor(shown * 100) + '% · ' : '') + seconds() + 's'); };
+  const advance = value => { if (value > shown) bar.value = shown = value; };
   // without a value the bar shows that work goes on, but not how much
   bar.removeAttribute('value');
   bar.hidden = false;
-  say(state);
+  update();
   const timer = setInterval(async () => {
     update();
-    if (busy || finished) return;
+    const piece = current;
+    if (busy || !piece) return;
     busy = true;
     try {
-      const response = await fetch('progress/' + id, { headers });
+      const response = await fetch('progress/' + piece.id, { headers });
       if (!response.ok) return;
       const now = await response.json();
       // an answer that arrives after the speech is out of date
-      if (finished) return;
-      started = started || now.state === 'working';
-      state = started ? 'Making speech…' : 'Waiting for the server…';
-      // the estimate can step back between sentences, the bar should not
-      if (now.progress > shown) bar.value = shown = now.progress;
+      if (piece !== current) return;
+      piece.started = piece.started || now.state === 'working';
+      state = piece.started ? 'Making speech…' : 'Waiting for the server…';
+      advance((done + now.progress * piece.text.length) / total);
       update();
     } catch (error) {
     } finally {
       busy = false;
     }
   }, 1000);
+  let problem = '';
   try {
-    const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id, text, speed: Number($('speed').value), seed: Number($('seed').value) }) });
-    finished = true;
-    clearInterval(timer);
-    if (response.ok) {
+    for (const piece of pieces) {
+      current = { id: newId(), text: piece, started: false };
+      const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id: current.id, text: piece, speed, seed, format: FORMAT }) });
+      current = null;
+      if (response.status === 401) {
+        $('token-box').hidden = false;
+        $('token').focus();
+        problem = 'The access token is missing or wrong.';
+        break;
+      }
+      if (!response.ok) {
+        problem = (done ? 'Stopped early: ' : 'No speech was made: ') + await response.text() + '.';
+        break;
+      }
       if (token) localStorage.setItem('yue-tts-token', token);
-      addClip(text, await response.blob());
-      say('Done in ' + seconds() + 's.');
-    } else if (response.status === 401) {
-      $('token-box').hidden = false;
-      $('token').focus();
-      say('The access token is missing or wrong.', true);
-    } else {
-      say('No speech was made: ' + await response.text() + '.', true);
+      state = 'Downloading…';
+      update();
+      clip.add(await response.blob());
+      state = 'Making speech…';
+      done += piece.length;
+      advance(done / total);
+      update();
     }
   } catch (error) {
-    say('The speech server is not answering.', true);
-  } finally {
-    finished = true;
-    clearInterval(timer);
-    bar.hidden = true;
-    $('speak').disabled = false;
+    problem = done ? 'The connection to the speech server was lost.' : 'The speech server is not answering.';
   }
+  current = null;
+  clearInterval(timer);
+  bar.hidden = true;
+  $('speak').disabled = false;
+  if (problem) say(problem, true);
+  else if (!clip.problem) say('Done in ' + seconds() + 's. If you hear nothing, press play on the clip below.');
+  await clip.finish();
 });
+
+$('address').textContent = location.origin;
+$('loading').remove();
+$('speak').disabled = false;
 </script>
 </body>
 </html>

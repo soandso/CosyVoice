@@ -64,7 +64,7 @@ Measured on the A380, for 1.6 seconds of speech:
 | Flow, for a length seen before | not measured at this length | 0.56 s |
 | Flow, for a new length | not measured at this length | 2.1 s |
 
-It used about 1 GB of the card's memory. With the model loaded, a short sentence of 3.6 seconds took about 4.5 seconds. Because new lengths are slow, `yue_server.py` prepares a set of lengths when it starts, and the flow stage pads to them. That part has only been tested on CPU.
+It used about 1 GB of the card's memory. With the model loaded, a short sentence of 3.6 seconds took about 4.5 seconds. Because new lengths are slow, `yue_server.py` prepares a set of lengths when it starts, and the flow stage pads to them. With that, new sentences are as fast as repeated ones.
 
 `yue_server.py` takes the same options. `--openvino CPU` runs both stages on the CPU instead. The first run converts the model, which takes under a minute, and keeps about 2 GB in `~/.cache/yue-tts`. Delete that folder to undo it. To time each stage, run `python tools/bench_yue.py --device cpu --openvino GPU`.
 

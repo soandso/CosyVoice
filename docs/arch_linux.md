@@ -63,6 +63,8 @@ The server does not encrypt traffic. Tailscale does, so prefer it, and do not op
 
 To speak text from web pages, add the [Chrome extension](chrome_extension.md).
 
+To offer an Android app on the page, put its file at `~/.local/share/yue-tts/speak-cantonese.apk` in the home of the user that runs the service, or set `YUE_TTS_APK` to its path.
+
 ## Without an Arc card
 
 It also runs on the CPU, using about 6 GB of memory. On a 4-core cloud machine it took about 5 seconds to make each second of speech. Integrated graphics such as Iris Xe are not on PyTorch's list of tested Intel GPUs. If PyTorch picks one up and fails, add `--device cpu` to `ExecStart` in the service file.

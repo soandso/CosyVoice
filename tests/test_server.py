@@ -1,6 +1,9 @@
+import gzip
+import http.client
 import io
 import json
 import os
+import socket
 import sys
 import threading
 import types
@@ -13,6 +16,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import yue_server
 from yue_server import Handler, check_access
 
 
@@ -56,7 +60,15 @@ def test_returns_wav(url):
     assert status == 200 and body[:4] == b'RIFF'
 
 
-@pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}',
+def test_returns_mp3(url):
+    status, body = post(url, json.dumps({'text': '你好', 'format': 'mp3'}))
+    assert status == 200 and (body[:3] == b'ID3' or body[0] == 0xff)
+    assert post(url, json.dumps({'text': '你好', 'format': 'exe'}))[0] == 400
+    assert post(url, json.dumps({'text': '你好', 'format': []}))[0] == 400
+
+
+@pytest.mark.parametrize('body', ['', 'x', '[]', '{}', '{"text": ""}', '{"text": 1}', '{"text": "a", "speed": 9}', '{"text": "a", "speed": null}', '{"text": "a", "seed": -1}',
+                                  '{"text": "a", "seed": 4294967296}', '{"text": "a", "seed": 1e999}', '[' * 60000,
                                   '{"text": "a", "id": 1}', '{"text": "a", "id": "a/b"}'])
 def test_rejects_bad_body(url, body):
     assert post(url, body)[0] in (400, 413)
@@ -92,10 +104,14 @@ def get(url, **headers):
 
 
 def test_page_and_health(url, monkeypatch):
+    monkeypatch.setattr(yue_server, 'APK', '')
     base = url[:-len('tts')]
     headers, body = get(base)
     assert headers.get_content_type() == 'text/html' and "default-src 'none'" in headers['Content-Security-Policy'] and b'<textarea' in body
-    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False}
+    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False, 'android_app': False}
+    assert get(base + '?')[1] == body
+    headers, packed = get(base, **{'Accept-Encoding': 'gzip, deflate'})
+    assert headers['Content-Encoding'] == 'gzip' and gzip.decompress(packed) == body and len(packed) < len(body) / 2
     monkeypatch.setattr(Handler, 'token', 'a' * 32)
     assert json.loads(get(base + 'health')[1])['token_required'] is True
 
@@ -158,3 +174,61 @@ def test_extension_download(url, monkeypatch):
     assert not any(b'secret' * 5 in packed.read(name) for name in packed.namelist())
     with pytest.raises(urllib.error.HTTPError):
         get(url[:-len('tts')] + 'speak-cantonese.zip', Host='a"b')
+
+
+def test_connection_is_reused(url, monkeypatch):
+    monkeypatch.setattr(Handler, 'token', 'a' * 32)
+    client = http.client.HTTPConnection(url.split('/')[2], timeout=10)
+    client.connect()
+    first, body, headers = client.sock, '{"text": "a"}', {'Content-Type': 'application/json'}
+    for path, extra, expected in [('/tts', {}, 401), ('/tts', {'Authorization': 'Bearer ' + 'a' * 32}, 200), ('/other', {}, 404)]:
+        client.request('POST', path, body, {**headers, **extra})
+        response = client.getresponse()
+        response.read()
+        assert response.status == expected and client.sock is first
+    client.close()
+
+
+@pytest.mark.parametrize('request_line', ['GET / HTTP/1.0', 'GET / HTTP/1.1'])
+def test_client_hangs_up_first(url, monkeypatch, request_line):
+    monkeypatch.setattr(yue_server, 'IDLE_TIMEOUT', 1.5)
+    host = url.split('/')[2]
+    with socket.create_connection(host.split(':'), timeout=0.5) as client:
+        client.sendall('{}\r\nHost: {}\r\nConnection: close\r\n\r\n'.format(request_line, host).encode())
+        received = b''
+        with pytest.raises(socket.timeout):
+            while True:
+                data = client.recv(65536)
+                assert data, 'the server closed first'
+                received += data
+        assert received.endswith(b'</html>\n')
+        # a client that never hangs up is dropped in the end
+        client.settimeout(5)
+        assert client.recv(1) == b''
+
+
+def test_android_app_download(url, monkeypatch, tmp_path):
+    base, apk = url[:-len('tts')], tmp_path / 'app.apk'
+    monkeypatch.setattr(yue_server, 'APK', str(apk))
+    with pytest.raises(urllib.error.HTTPError) as error:
+        get(base + 'speak-cantonese.apk')
+    assert error.value.code == 404
+    apk.write_bytes(b'PK' + bytes(1000))
+    headers, body = get(base + 'speak-cantonese.apk')
+    assert headers.get_content_type() == 'application/vnd.android.package-archive' and body == apk.read_bytes()
+    assert json.loads(get(base + 'health')[1])['android_app'] is True
+
+
+def test_skips_client_that_left(url, monkeypatch):
+    spoken, speak = [], Handler.tts.speak
+    monkeypatch.setattr(Handler.tts, 'speak', lambda text, *args: (spoken.append(text), speak(text, *args))[1])
+    worker = threading.Thread(target=post, args=(url, '{"text": "slow"}'))
+    worker.start()
+    assert Handler.tts.started.wait(10)
+    body = b'{"text": "gone"}'
+    with socket.create_connection(url.split('/')[2].split(':')) as client:
+        client.sendall(b'POST /tts HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+    Handler.tts.finish.set()
+    worker.join()
+    assert post(url, '{"text": "last"}')[0] == 200
+    assert spoken == ['slow', 'last']
