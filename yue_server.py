@@ -134,7 +134,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(APK, 'rb') as f:
                 return self.reply(200, f.read(), 'application/vnd.android.package-archive')
         if self.path == '/health':
-            return self.reply(200, json.dumps({'status': 'ok', 'token_required': bool(self.token), 'android_app': os.path.isfile(APK), 'android_app_sha256': app_sha256()}).encode(), 'application/json')
+            health = {'status': 'ok', 'token_required': bool(self.token), 'android_app': os.path.isfile(APK), 'android_app_sha256': app_sha256()}
+            return self.reply(200, json.dumps(health).encode(), 'application/json')
         if self.path.startswith('/progress/'):
             if self.refused():
                 return None
