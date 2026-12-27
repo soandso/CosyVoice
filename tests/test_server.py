@@ -234,3 +234,23 @@ def test_skips_client_that_left(url, monkeypatch):
     worker.join()
     assert post(url, '{"text": "last"}')[0] == 200
     assert spoken == ['slow', 'last']
+
+
+@pytest.mark.parametrize('instruct, used', [('用粤语说这句话', True), ('用四川话说这句话', False)])
+def test_cantonese_lead_in(instruct, used):
+    import yue_tts
+    stored = {}
+
+    def add(prompt, wav, name):
+        stored['prompt'] = prompt
+        cosyvoice.frontend.spk2info[name] = {}
+    cosyvoice = types.SimpleNamespace(add_zero_shot_spk=add, frontend=types.SimpleNamespace(spk2info={}))
+    tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav'), cosyvoice=cosyvoice, device='cpu')
+    yue_tts.YueTTS.add_voice(tts)
+    voice = cosyvoice.frontend.spk2info['voice']
+    tokens = voice['llm_prompt_speech_token']
+    # the instruction ends before the example starts, and the example's text and speech come together
+    assert stored['prompt'].startswith(instruct + yue_tts.END_OF_PROMPT)
+    assert stored['prompt'].endswith(yue_tts.END_OF_PROMPT) is not used
+    assert tokens.shape == (1, int(voice['llm_prompt_speech_token_len'])) and (tokens.shape[1] > 50) is used
+    assert ((tokens >= 0) & (tokens < 6561)).all()

@@ -3,6 +3,7 @@
 python yue_tts.py --text '今日天氣好好，不如出去行下啦。' --prompt-wav my_voice.wav --out out.wav
 """
 import argparse
+import json
 import logging
 import os
 import re
@@ -16,6 +17,7 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append('{}/third_party/Matcha-TTS'.format(ROOT_DIR))
 
 END_OF_PROMPT = '<|endofprompt|>'
+LEAD_IN = os.path.join(ROOT_DIR, 'asset/cantonese_lead_in.json')
 
 
 def add_model_args(parser):
@@ -119,12 +121,30 @@ class YueTTS:
             name = '-'.join('{}-{}'.format(i.st_size, int(i.st_mtime)) for i in weights)
             use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino)
         # read the voice recording once, not for every sentence
-        self.cosyvoice.add_zero_shot_spk(format_instruct(args.instruct), args.prompt_wav, 'voice')
+        self.add_voice()
         self.progress = Progress(self.cosyvoice.model)
         self.convert = str
         if not args.keep_simplified:
             from opencc import OpenCC
             self.convert = OpenCC('s2t').convert
+
+    def add_voice(self):
+        """Store the voice, with a Cantonese sentence that the model continues from.
+
+        The instruction alone is not enough for standard written Chinese such as 真心好吃, which often came out in Mandarin.
+        The sentence is written that way too but spoken in Cantonese. Its speech tokens carry no voice, so it fits any recording.
+        """
+        import torch
+        prompt, lead_in = format_instruct(self.args.instruct), None
+        if '粤' in prompt or '粵' in prompt:
+            with open(LEAD_IN, encoding='utf-8') as f:
+                lead_in = json.load(f)
+            prompt += lead_in['text']
+        self.cosyvoice.add_zero_shot_spk(prompt, self.args.prompt_wav, 'voice')
+        voice = self.cosyvoice.frontend.spk2info['voice']
+        tokens = torch.tensor([lead_in['speech_tokens'] if lead_in else []], dtype=torch.int32, device=self.device)
+        voice['llm_prompt_speech_token'] = tokens
+        voice['llm_prompt_speech_token_len'] = torch.tensor([tokens.shape[1]], dtype=torch.int32, device=self.device)
 
     def warm_up(self):
         if self.cosyvoice.model.flow.pad_lengths:
@@ -143,8 +163,7 @@ class YueTTS:
         set_all_random_seed(seed)
         chunks = []
         for piece in pieces:
-            for i in self.cosyvoice.inference_instruct2(piece, format_instruct(self.args.instruct), self.args.prompt_wav, zero_shot_spk_id='voice',
-                                                        speed=speed, text_frontend=False):
+            for i in self.cosyvoice.inference_zero_shot(piece, '', self.args.prompt_wav, zero_shot_spk_id='voice', speed=speed, text_frontend=False):
                 chunks.append(trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate))
             self.progress.finish_piece()
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
