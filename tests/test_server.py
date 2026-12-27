@@ -264,6 +264,7 @@ def test_cantonese_lead_in(instruct, used):
     ('這個多少錢？', '用粤语说这句话', [0.1, 0.95, 0.99], 5, 2),  # stops at the first good one
     ('這個多少錢？', '用粤语说这句话', [0.1, 0.8, 0.2, 0.3, 0.4], 5, 2),  # keeps the best when none is good
     ('真心好吃！', '用粤语说这句话', [0.1, 0.2, 0.3], 3, 3),
+    ('你好', '用粤语说这句话', [0.1, 0.8, 0.2], 5, 2),  # the check is unsure about short clips, so it stops sooner
     ('hello', '用粤语说这句话', [0.0], 5, 1),  # nothing to check
     ('這個多少錢？', '用四川话说这句话', None, 5, 1),
 ])
@@ -275,12 +276,28 @@ def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
 
     def inference(text, _, wav, zero_shot_spk_id, speed, text_frontend):
         calls.append((text, zero_shot_spk_id))
-        yield {'tts_speech': torch.full((1, 2400), len(calls) / 10)}
+        yield {'tts_speech': torch.full((1, 12000 if text == '你好' else 36000), len(calls) / 10)}
     check = scores and types.SimpleNamespace(score=lambda speech, rate: scores[len(calls) - 1])
     tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav', tries=tries), check=check, voices=['a', 'b'], sample_rate=24000,
-                                cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None))
-    speech = yue_tts.YueTTS.speak_piece(tts, text, 1.0)
+                                cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None), best_tries={}, words={})
+    speech = yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
     assert np.allclose(speech, kept / 10)
     # the wording is only respelled for the cantonese model, and tries differ in spelling and example
     assert calls[0][0] == (text.replace('這', '者') if check else text)
     assert len(set(calls)) == min(len(calls), 4 if '這' in text else 2)
+    assert len(calls) == (len(scores) if scores else 1) or kept == len(calls)
+    if check:
+        # the same text again goes straight to the best try
+        winner, count = calls[kept - 1], len(calls)
+        yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
+        assert calls[count:] == [winner]
+
+
+def test_same_sounding_words():
+    import yue_tts
+    words = yue_tts.load_words()
+    assert all(len(word) == len(same_sound) and word != same_sound for word, same_sound in words.items())
+    # a listed word is never given to the model as written, other text is left alone
+    assert yue_tts.spellings('招牌燒賣', words) == ['椒牌消賣']
+    assert yue_tts.spellings('這是招牌', words) == ['者是椒牌', '這是椒牌']
+    assert yue_tts.spellings('真心好吃！', words) == ['真心好吃！']

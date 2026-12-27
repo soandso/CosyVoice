@@ -19,7 +19,10 @@ sys.path.append('{}/third_party/Matcha-TTS'.format(ROOT_DIR))
 END_OF_PROMPT = '<|endofprompt|>'
 # scores below this were often Mandarin to a second, larger language detector
 CANTONESE_SCORE = 0.9
+# the language check is often unsure about Cantonese clips shorter than this many seconds, so do not spend every try on them
+SHORT_CLIP, SHORT_CLIP_TRIES = 1.0, 3
 LEAD_IN = os.path.join(ROOT_DIR, 'asset/cantonese_lead_in.json')
+RESPELL = os.path.join(ROOT_DIR, 'asset/cantonese_respell.json')
 
 
 def add_model_args(parser):
@@ -42,9 +45,18 @@ def is_cantonese(instruct):
     return '粤' in instruct or '粵' in instruct
 
 
-def respell(text):
-    # NOTE only for the model, the words stay the same. It tends to read 這 in Mandarin, 者 sounds the same in Cantonese (ze2)
-    return text.replace('這', '者').replace('什麼', '甚麼')
+def load_words():
+    """Words that the model reads in Mandarin, with characters that sound the same in Cantonese."""
+    with open(RESPELL, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def spellings(text, words):
+    """Ways to write a text for the model only, best first. The words spoken stay the same."""
+    for word, same_sound in words.items():
+        text = text.replace(word, same_sound)
+    # NOTE the model tends to read 這 in Mandarin, 者 sounds the same in Cantonese (ze2). Often 這 is fine too, so it stays as another try
+    return list(dict.fromkeys([text.replace('這', '者').replace('什麼', '甚麼'), text]))
 
 
 def clean_text(text):
@@ -137,6 +149,7 @@ class YueTTS:
         # read the voice recording once, not for every sentence
         self.add_voice()
         self.check = self.load_check()
+        self.best_tries, self.words = {}, load_words()
         self.progress = Progress(self.cosyvoice.model)
         self.convert = str
         if not args.keep_simplified:
@@ -180,41 +193,50 @@ class YueTTS:
             warm_up(self.cosyvoice.model, self.cosyvoice.frontend.spk2info[self.voices[0]]['flow_prompt_speech_token'].shape[1])
             self.speak('你好。')
 
-    def speak_piece(self, piece, speed):
+    def speak_piece(self, piece, speed, seed):
         """Speak one sentence, again if it came out in Mandarin. The model picks at random, so another try often differs."""
         import numpy as np
+        from cosyvoice.utils.common import set_all_random_seed
         check = self.check if re.search('[\u3400-\u9fff]', piece) else None
         # every spelling with every lead-in, so that another try differs in more than the random numbers
-        spellings = list(dict.fromkeys([respell(piece), piece] if is_cantonese(self.args.instruct) else [piece]))
-        variants = [(text, voice) for voice in self.voices for text in spellings]
-        best, best_score = np.zeros(0, dtype=np.float32), -1.0
-        for attempt in range(self.args.tries if check else 1):
-            if attempt:
+        texts = spellings(piece, self.words) if is_cantonese(self.args.instruct) else [piece]
+        variants = [(text, voice) for voice in self.voices for text in texts]
+        tries = self.args.tries if check else 1
+        # NOTE a try always gives the same speech for the same seed, so go straight to the one that was best last time
+        known = self.best_tries.get((piece, speed, seed))
+        best, best_score, best_attempt, done = np.zeros(0, dtype=np.float32), -1.0, 0, 0
+        for attempt in range(tries) if known is None else [known]:
+            if done:
                 self.progress.start_piece()
             text, voice = variants[attempt % len(variants)]
+            set_all_random_seed((seed + attempt) % 2 ** 32)
             outs = self.cosyvoice.inference_zero_shot(text, '', self.args.prompt_wav, zero_shot_spk_id=voice, speed=speed, text_frontend=False)
             speech = np.concatenate([trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate) for i in outs])
+            done += 1
+            if known is not None:
+                return speech
             score = check.score(speech, self.sample_rate) if check else 1.0
             if score > best_score:
-                best, best_score = speech, score
-            if score >= CANTONESE_SCORE:
+                best, best_score, best_attempt = speech, score, attempt
+            if score >= CANTONESE_SCORE or (done >= SHORT_CLIP_TRIES and len(best) * speed < SHORT_CLIP * self.sample_rate):
                 break
         if check:
-            logging.info('sentence of {} characters: {} tries, cantonese score {:.2f}'.format(len(piece), attempt + 1, best_score))
+            if len(self.best_tries) >= 10000:
+                self.best_tries.clear()
+            self.best_tries[piece, speed, seed] = best_attempt
+            logging.info('sentence of {} characters: {} tries, cantonese score {:.2f}'.format(len(piece), done, best_score))
         return best
 
     def speak(self, text, speed=1.0, seed=0):
         """Return mono float32 samples, empty if there is nothing to say."""
         import numpy as np
-        from cosyvoice.utils.common import set_all_random_seed
         pieces = self.cosyvoice.frontend.text_normalize(self.convert(clean_text(text)), split=True)
         # NOTE a second time, numbers and dates are written out in simplified characters
         pieces = [self.convert(i) for i in pieces if i.strip()]
         self.progress.start(pieces)
-        set_all_random_seed(seed)
         chunks = []
         for piece in pieces:
-            chunks.append(self.speak_piece(piece, speed))
+            chunks.append(self.speak_piece(piece, speed, seed))
             self.progress.finish_piece()
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
