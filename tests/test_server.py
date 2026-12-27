@@ -157,6 +157,8 @@ def test_progress_estimate():
         for _ in range(30):
             model.tts_speech_token_dict['a'].append(1)
             seen.append(progress.value())
+        progress.start_piece()  # the sentence is spoken again
+        seen.append(progress.value())
         for _ in range(10):
             hooks[0](None, None)
             seen.append(progress.value())
@@ -242,15 +244,43 @@ def test_cantonese_lead_in(instruct, used):
     stored = {}
 
     def add(prompt, wav, name):
-        stored['prompt'] = prompt
+        stored[name] = prompt
         cosyvoice.frontend.spk2info[name] = {}
     cosyvoice = types.SimpleNamespace(add_zero_shot_spk=add, frontend=types.SimpleNamespace(spk2info={}))
     tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav'), cosyvoice=cosyvoice, device='cpu')
     yue_tts.YueTTS.add_voice(tts)
-    voice = cosyvoice.frontend.spk2info['voice']
-    tokens = voice['llm_prompt_speech_token']
-    # the instruction ends before the example starts, and the example's text and speech come together
-    assert stored['prompt'].startswith(instruct + yue_tts.END_OF_PROMPT)
-    assert stored['prompt'].endswith(yue_tts.END_OF_PROMPT) is not used
-    assert tokens.shape == (1, int(voice['llm_prompt_speech_token_len'])) and (tokens.shape[1] > 50) is used
-    assert ((tokens >= 0) & (tokens < 6561)).all()
+    assert tts.voices == list(stored) and len(stored) == (2 if used else 1)
+    for name, prompt in stored.items():
+        voice = cosyvoice.frontend.spk2info[name]
+        tokens = voice['llm_prompt_speech_token']
+        # the instruction ends before the example starts, and the example's text and speech come together
+        assert prompt.startswith(instruct + yue_tts.END_OF_PROMPT)
+        assert prompt.endswith(yue_tts.END_OF_PROMPT) is not used
+        assert tokens.shape == (1, int(voice['llm_prompt_speech_token_len'])) and (tokens.shape[1] > 50) is used
+        assert ((tokens >= 0) & (tokens < 6561)).all()
+
+
+@pytest.mark.parametrize('text, instruct, scores, tries, kept', [
+    ('這個多少錢？', '用粤语说这句话', [0.1, 0.95, 0.99], 5, 2),  # stops at the first good one
+    ('這個多少錢？', '用粤语说这句话', [0.1, 0.8, 0.2, 0.3, 0.4], 5, 2),  # keeps the best when none is good
+    ('真心好吃！', '用粤语说这句话', [0.1, 0.2, 0.3], 3, 3),
+    ('hello', '用粤语说这句话', [0.0], 5, 1),  # nothing to check
+    ('這個多少錢？', '用四川话说这句话', None, 5, 1),
+])
+def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
+    import numpy as np
+    import torch
+    import yue_tts
+    calls = []
+
+    def inference(text, _, wav, zero_shot_spk_id, speed, text_frontend):
+        calls.append((text, zero_shot_spk_id))
+        yield {'tts_speech': torch.full((1, 2400), len(calls) / 10)}
+    check = scores and types.SimpleNamespace(score=lambda speech, rate: scores[len(calls) - 1])
+    tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav', tries=tries), check=check, voices=['a', 'b'], sample_rate=24000,
+                                cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None))
+    speech = yue_tts.YueTTS.speak_piece(tts, text, 1.0)
+    assert np.allclose(speech, kept / 10)
+    # the wording is only respelled for the cantonese model, and tries differ in spelling and example
+    assert calls[0][0] == (text.replace('這', '者') if check else text)
+    assert len(set(calls)) == min(len(calls), 4 if '這' in text else 2)

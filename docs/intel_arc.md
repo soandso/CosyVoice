@@ -99,4 +99,5 @@ This is in use in the A380's container. For a single command, use `sudo unshare 
 - Checkpoints that carry training counters (`epoch`, `step`), as CosyVoice2-Yue does, load. Upstream rejects them.
 - `yue_tts.py` trims long silences that the model sometimes adds at the start or end of a sentence.
 - `yue_tts.py` gives the model a short Cantonese example (`asset/cantonese_lead_in.json`) before each text. Without it, lines in standard written Chinese such as 真心好吃 often came out in Mandarin.
+- It then checks the language of each sentence with SenseVoice Small (240 MB, downloaded once, runs on cpu) and speaks it again if it sounds Mandarin, up to `--tries` times (5). If none passes, it keeps the closest one, so a few short lines can still come out in Mandarin. `--tries 1` turns the check off.
 - `yue_tts.py` adds the `<|endofprompt|>` token that upstream no longer adds to CosyVoice2 instructions by itself.
