@@ -10,6 +10,7 @@ TERMS = {
     '羅漢齋': "Buddha's delight (mixed vegetables)",
     '菠蘿包': 'pineapple bun',
     '蛋撻': 'egg tart',
+    '豉汁': 'black bean sauce',
     '叉燒': 'char siu',
     '乾炒牛河': 'dry-fried beef ho fun',
     '魷魚鬚': 'squid tentacles',

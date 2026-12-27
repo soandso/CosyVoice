@@ -5,6 +5,7 @@ import re
 import numpy as np
 
 CJK = re.compile('[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
+PRICE = re.compile(r'(.*[^\s$＄])\s*([$＄]\s*\d[\d.,]*)')
 CANTONESE = '𨋢𡃁𠝹𠮶𡁻𢱕𠸎𡃉𨳒𥄫'  # rare in general but used in Cantonese
 SENTENCE_END = '。！？!?：:'
 WRAPPED = 15  # a line with fewer characters is taken as complete, not as part of a paragraph
@@ -32,6 +33,18 @@ class Block:
     @property
     def text(self):
         return join([line.text for line in self.lines])
+
+    def split_price(self):
+        """Return the text to translate and the price at its end, which only has to be copied."""
+        lines = [line.text for line in self.lines]
+        words = len(lines)
+        while words > 1 and not CJK.search(lines[words - 1]):
+            words -= 1
+        text, price = join(lines[:words]), join(lines[words:])
+        match = PRICE.fullmatch(text)
+        if match and not price:
+            text, price = match.groups()
+        return text, price
 
 
 def join(texts):

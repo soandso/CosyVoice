@@ -18,7 +18,7 @@ from glossary import explain
 from layout import Block, Line, blocks, common, split_reading, stacks
 from PIL import Image
 from server import Handler, Jobs, check_access
-from translator import ORIENTATION, load_photo
+from translator import ORIENTATION, PhotoTranslator, load_photo
 
 
 def line(text, x, y, w=None, h=40, score=0.0):
@@ -203,3 +203,45 @@ def test_photo_is_turned_upright():
 def test_glossary_only_mentions_what_is_there():
     assert '八達通 translates to Octopus card' in explain('冇八達通') and '西多士' not in explain('冇八達通')
     assert explain('小心地滑') == ''
+
+
+class ScriptedTranslator(PhotoTranslator):
+    def __init__(self, *answers):
+        self.answers, self.prompts, self.seen = list(answers), [], []
+
+    def ask(self, prompt, follow):
+        self.prompts.append(prompt)
+        answer = self.answers.pop(0)
+        for end in range(1, len(answer) + 1):
+            follow(answer[:end])
+            self.seen.append([block.translation for block in self.group])
+        return answer
+
+    def go(self, *texts):
+        self.group = [Block([line(text, 0, 60 * i)]) for i, text in enumerate(texts)]
+        self.job = photo_server.Job(None)
+        self.translate(self.group, self.job, 0, len(texts))
+        return [block.translation for block in self.group]
+
+
+def test_translations_appear_line_by_line_and_prices_are_copied():
+    fake = ScriptedTranslator('Beef ho fun\nMilk tea')
+    assert fake.go('牛河 $58', '奶茶 $20') == ['Beef ho fun $58', 'Milk tea $20']
+    assert ['Beef ho fun $58', None] in fake.seen
+    assert '$' not in fake.prompts[0].split('\n\n')[-1]
+    assert fake.job.progress == 1.0
+
+
+def test_blocks_are_translated_one_by_one_when_the_lines_do_not_match():
+    fake = ScriptedTranslator('Beef ho fun and milk tea', 'Beef ho fun', 'Milk\ntea')
+    assert fake.go('牛河', '奶茶') == ['Beef ho fun', 'Milk tea']
+
+
+def test_split_price():
+    def split(*texts):
+        return Block([line(text, 0, 0) for text in texts]).split_price()
+    assert split('牛河  $58') == ('牛河', '$58')
+    assert split('牛河', '$58.50') == ('牛河', '$58.50')
+    assert split('牛河', '大 $58', '$60') == ('牛河大 $58', '$60')
+    assert split('電話 2345 6789') == ('電話 2345 6789', '')
+    assert split('每盒加$2起') == ('每盒加$2起', '')

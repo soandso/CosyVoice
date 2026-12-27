@@ -16,7 +16,7 @@ The second reader is needed because PP-OCRv6 has no 喺, 哋, 餸 or 嗰 in its 
 - Disk: 6.5 GB for the models and about 1 GB for the environment.
 - Processor: all the threads it is given while it works on a photo (`--threads`, at most 16 by default), next to nothing otherwise.
 
-On 4 cloud processor cores, a 7-item menu took 26 s, a 6-line sign 28 s and a menu of 7 dishes with a price column 39 s, with the first draft after 1 to 2 s. It has not been timed on other computers.
+On 4 cloud processor cores, a 7-item menu took 26 s, a 6-line sign 28 s and a menu of 7 dishes with a price column 39 s, with the first draft after 1 to 2 s. On two Xeon E5-2696 v3 a 7-item menu took 37 s with 8, 12 or 16 threads. Most of that is the translation model writing the English, which is why lines are shown as they are written.
 
 ## Install
 
@@ -54,6 +54,7 @@ Errors are `{"error": "..."}`. Ask for the job about once a second:
 
 - `state` is `waiting`, `finding`, `reading`, `translating`, `done` or `failed`.
 - A block is a sign line, a menu line with its price, or a paragraph, in reading order. The number of blocks and their order do not change once they appear.
+- `translation` is filled in block by block during `translating`. It is final once `state` is `done`: until then it can change or go back to null.
 - `draft` is true while the text comes from the quick reader.
 - `boxes` has the four corners of each line, in pixels of the upright photo, which is `width` by `height`.
 
