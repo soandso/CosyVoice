@@ -63,7 +63,7 @@ The server does not encrypt traffic. Tailscale does, so prefer it, and do not op
 
 To speak text from web pages, add the [Chrome extension](chrome_extension.md).
 
-To offer an Android app on the page, put its file at `~/.local/share/yue-tts/speak-cantonese.apk` in the home of the user that runs the service, or set `YUE_TTS_APK` to its path.
+To offer an Android app on the page, put its file at `~/.local/share/yue-tts/speak-cantonese.apk` in the home of the user that runs the service, or set `YUE_TTS_APK` to its path. Installed copies of the app compare the checksum in `/health` with their own and update themselves from the same file, so replacing the file is enough to release a new version.
 
 ## Without an Arc card
 

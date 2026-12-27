@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import http.client
 import io
 import json
@@ -108,7 +109,7 @@ def test_page_and_health(url, monkeypatch):
     base = url[:-len('tts')]
     headers, body = get(base)
     assert headers.get_content_type() == 'text/html' and "default-src 'none'" in headers['Content-Security-Policy'] and b'<textarea' in body
-    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False, 'android_app': False}
+    assert json.loads(get(base + 'health')[1]) == {'status': 'ok', 'token_required': False, 'android_app': False, 'android_app_sha256': None}
     assert get(base + '?')[1] == body
     headers, packed = get(base, **{'Accept-Encoding': 'gzip, deflate'})
     assert headers['Content-Encoding'] == 'gzip' and gzip.decompress(packed) == body and len(packed) < len(body) / 2
@@ -216,7 +217,8 @@ def test_android_app_download(url, monkeypatch, tmp_path):
     apk.write_bytes(b'PK' + bytes(1000))
     headers, body = get(base + 'speak-cantonese.apk')
     assert headers.get_content_type() == 'application/vnd.android.package-archive' and body == apk.read_bytes()
-    assert json.loads(get(base + 'health')[1])['android_app'] is True
+    health = json.loads(get(base + 'health')[1])
+    assert health['android_app'] is True and health['android_app_sha256'] == hashlib.sha256(body).hexdigest()
 
 
 def test_skips_client_that_left(url, monkeypatch):
