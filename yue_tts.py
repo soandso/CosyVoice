@@ -17,6 +17,8 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append('{}/third_party/Matcha-TTS'.format(ROOT_DIR))
 
 END_OF_PROMPT = '<|endofprompt|>'
+# scores below this were often Mandarin to a second, larger language detector
+CANTONESE_SCORE = 0.9
 LEAD_IN = os.path.join(ROOT_DIR, 'asset/cantonese_lead_in.json')
 
 
@@ -27,12 +29,22 @@ def add_model_args(parser):
     parser.add_argument('--openvino', metavar='DEVICE', help='run the two heavy stages with OpenVINO on CPU or GPU, the rest runs on --device')
     parser.add_argument('--fp16', action='store_true', help='half precision, uses less gpu memory')
     parser.add_argument('--instruct', default='用粤语说这句话')
+    parser.add_argument('--tries', type=int, default=5, help='speak a sentence up to this many times until it sounds Cantonese, 1 turns the check off')
     parser.add_argument('--keep-simplified', action='store_true', help='do not convert the text to traditional characters')
 
 
 def format_instruct(instruct):
     # NOTE CosyVoice2 needs this token after the instruction, otherwise the instruction itself may be read out
     return instruct if instruct.endswith(END_OF_PROMPT) else instruct + END_OF_PROMPT
+
+
+def is_cantonese(instruct):
+    return '粤' in instruct or '粵' in instruct
+
+
+def respell(text):
+    # NOTE only for the model, the words stay the same. It tends to read 這 in Mandarin, 者 sounds the same in Cantonese (ze2)
+    return text.replace('這', '者').replace('什麼', '甚麼')
 
 
 def clean_text(text):
@@ -61,7 +73,7 @@ class Progress:
         model.flow.decoder.estimator.register_forward_pre_hook(self.on_flow_step)
 
     def start(self, pieces):
-        self.lengths, self.done = [max(len(i), 1) for i in pieces], 0
+        self.lengths, self.done, self.shown = [max(len(i), 1) for i in pieces], 0, 0.0
         self.start_piece()
 
     def start_piece(self):
@@ -88,7 +100,9 @@ class Progress:
             # NOTE the number of speech tokens is not known in advance, so stop short of the end of the stage
             tokens = sum(len(i) for i in list(self.model.tts_speech_token_dict.values()))
             piece = self.llm_share * min(tokens / (self.TOKENS_PER_CHARACTER * lengths[done]), 0.95)
-        return (sum(lengths[:done]) + piece * lengths[done]) / sum(lengths)
+        # NOTE a sentence that is spoken again starts over, but the progress must not go back
+        self.shown = max(self.shown, (sum(lengths[:done]) + piece * lengths[done]) / sum(lengths))
+        return self.shown
 
 
 class YueTTS:
@@ -122,6 +136,7 @@ class YueTTS:
             use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino)
         # read the voice recording once, not for every sentence
         self.add_voice()
+        self.check = self.load_check()
         self.progress = Progress(self.cosyvoice.model)
         self.convert = str
         if not args.keep_simplified:
@@ -129,28 +144,64 @@ class YueTTS:
             self.convert = OpenCC('s2t').convert
 
     def add_voice(self):
-        """Store the voice, with a Cantonese sentence that the model continues from.
+        """Store the voice, once for each Cantonese sentence that the model continues from.
 
         The instruction alone is not enough for standard written Chinese such as 真心好吃, which often came out in Mandarin.
-        The sentence is written that way too but spoken in Cantonese. Its speech tokens carry no voice, so it fits any recording.
+        The first sentence is written that way too but spoken in Cantonese. The second is everyday Cantonese, for another try.
+        Their speech tokens carry no voice, so they fit any recording.
         """
         import torch
-        prompt, lead_in = format_instruct(self.args.instruct), None
-        if '粤' in prompt or '粵' in prompt:
+        prompt, lead_ins = format_instruct(self.args.instruct), [{'text': '', 'speech_tokens': []}]
+        if is_cantonese(prompt):
             with open(LEAD_IN, encoding='utf-8') as f:
-                lead_in = json.load(f)
-            prompt += lead_in['text']
-        self.cosyvoice.add_zero_shot_spk(prompt, self.args.prompt_wav, 'voice')
-        voice = self.cosyvoice.frontend.spk2info['voice']
-        tokens = torch.tensor([lead_in['speech_tokens'] if lead_in else []], dtype=torch.int32, device=self.device)
-        voice['llm_prompt_speech_token'] = tokens
-        voice['llm_prompt_speech_token_len'] = torch.tensor([tokens.shape[1]], dtype=torch.int32, device=self.device)
+                lead_ins = json.load(f)
+        self.voices = ['voice{}'.format(i) for i in range(len(lead_ins))]
+        for name, lead_in in zip(self.voices, lead_ins):
+            self.cosyvoice.add_zero_shot_spk(prompt + lead_in['text'], self.args.prompt_wav, name)
+            voice = self.cosyvoice.frontend.spk2info[name]
+            tokens = torch.tensor([lead_in['speech_tokens']], dtype=torch.int32, device=self.device)
+            voice['llm_prompt_speech_token'] = tokens
+            voice['llm_prompt_speech_token_len'] = torch.tensor([tokens.shape[1]], dtype=torch.int32, device=self.device)
+
+    def load_check(self):
+        if self.args.tries < 2 or not is_cantonese(self.args.instruct):
+            return None
+        from cantonese_check import CantoneseCheck
+        try:
+            return CantoneseCheck()
+        except Exception as e:
+            # speech still works without it, some sentences may be in Mandarin
+            logging.warning('no language check, its model could not be loaded: {}'.format(e))
+            return None
 
     def warm_up(self):
         if self.cosyvoice.model.flow.pad_lengths:
             from cosyvoice.utils.openvino_backend import warm_up
-            warm_up(self.cosyvoice.model, self.cosyvoice.frontend.spk2info['voice']['flow_prompt_speech_token'].shape[1])
+            warm_up(self.cosyvoice.model, self.cosyvoice.frontend.spk2info[self.voices[0]]['flow_prompt_speech_token'].shape[1])
             self.speak('你好。')
+
+    def speak_piece(self, piece, speed):
+        """Speak one sentence, again if it came out in Mandarin. The model picks at random, so another try often differs."""
+        import numpy as np
+        check = self.check if re.search('[\u3400-\u9fff]', piece) else None
+        # every spelling with every lead-in, so that another try differs in more than the random numbers
+        spellings = list(dict.fromkeys([respell(piece), piece] if is_cantonese(self.args.instruct) else [piece]))
+        variants = [(text, voice) for voice in self.voices for text in spellings]
+        best, best_score = np.zeros(0, dtype=np.float32), -1.0
+        for attempt in range(self.args.tries if check else 1):
+            if attempt:
+                self.progress.start_piece()
+            text, voice = variants[attempt % len(variants)]
+            outs = self.cosyvoice.inference_zero_shot(text, '', self.args.prompt_wav, zero_shot_spk_id=voice, speed=speed, text_frontend=False)
+            speech = np.concatenate([trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate) for i in outs])
+            score = check.score(speech, self.sample_rate) if check else 1.0
+            if score > best_score:
+                best, best_score = speech, score
+            if score >= CANTONESE_SCORE:
+                break
+        if check:
+            logging.info('sentence of {} characters: {} tries, cantonese score {:.2f}'.format(len(piece), attempt + 1, best_score))
+        return best
 
     def speak(self, text, speed=1.0, seed=0):
         """Return mono float32 samples, empty if there is nothing to say."""
@@ -163,8 +214,7 @@ class YueTTS:
         set_all_random_seed(seed)
         chunks = []
         for piece in pieces:
-            for i in self.cosyvoice.inference_zero_shot(piece, '', self.args.prompt_wav, zero_shot_spk_id='voice', speed=speed, text_frontend=False):
-                chunks.append(trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate))
+            chunks.append(self.speak_piece(piece, speed))
             self.progress.finish_piece()
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
