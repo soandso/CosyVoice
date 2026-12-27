@@ -51,7 +51,7 @@ def job(utt_list, parquet_file, utt2parquet_file, spk2parquet_file):
     with open(utt2parquet_file, 'w') as f:
         json.dump({k: parquet_file for k in utt_list}, f, ensure_ascii=False, indent=2)
     with open(spk2parquet_file, 'w') as f:
-        json.dump({k: parquet_file for k in list(set(spk_list))}, f, ensure_ascii=False, indent=2)
+        json.dump({k: parquet_file for k in sorted({utt2spk[utt] for utt in utt_list})}, f, ensure_ascii=False, indent=2)
     logging.info('spend time {}'.format(time.time() - start_time))
 
 
@@ -105,7 +105,7 @@ if __name__ == "__main__":
 
     # Using process pool to speedup
     pool = multiprocessing.Pool(processes=args.num_processes)
-    parquet_list, utt2parquet_list, spk2parquet_list = [], [], []
+    parquet_list, utt2parquet_list, spk2parquet_list, results = [], [], [], []
     for i, j in enumerate(range(0, len(utts), args.num_utts_per_parquet)):
         parquet_file = os.path.join(args.des_dir, 'parquet_{:09d}.tar'.format(i))
         utt2parquet_file = os.path.join(args.des_dir, 'utt2parquet_{:09d}.json'.format(i))
@@ -113,9 +113,12 @@ if __name__ == "__main__":
         parquet_list.append(parquet_file)
         utt2parquet_list.append(utt2parquet_file)
         spk2parquet_list.append(spk2parquet_file)
-        pool.apply_async(job, (utts[j: j + args.num_utts_per_parquet], parquet_file, utt2parquet_file, spk2parquet_file))
+        results.append(pool.apply_async(job, (utts[j: j + args.num_utts_per_parquet], parquet_file, utt2parquet_file, spk2parquet_file)))
     pool.close()
     pool.join()
+    # NOTE raises the error of a failed job, otherwise data.list would name files that are missing or broken
+    for result in results:
+        result.get()
 
     with open('{}/data.list'.format(args.des_dir), 'w', encoding='utf8') as f1, \
             open('{}/utt2data.list'.format(args.des_dir), 'w', encoding='utf8') as f2, \

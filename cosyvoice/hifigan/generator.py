@@ -23,6 +23,7 @@ import torch.nn.functional as F
 from torch.nn import Conv1d
 from torch.nn import ConvTranspose1d
 from torch.nn.utils import remove_weight_norm
+from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 try:
     from torch.nn.utils.parametrizations import weight_norm
 except ImportError:
@@ -115,11 +116,6 @@ class ResBlock(torch.nn.Module):
             xt = self.convs2[idx](xt)
             x = xt + x
         return x
-
-    def remove_weight_norm(self):
-        for idx in range(len(self.convs1)):
-            remove_weight_norm(self.convs1[idx])
-            remove_weight_norm(self.convs2[idx])
 
 
 class SineGen(torch.nn.Module):
@@ -475,18 +471,11 @@ class HiFTGenerator(nn.Module):
         self.f0_predictor = f0_predictor
 
     def remove_weight_norm(self):
-        print('Removing weight norm...')
-        for l in self.ups:
-            remove_weight_norm(l)
-        for l in self.resblocks:
-            l.remove_weight_norm()
-        remove_weight_norm(self.conv_pre)
-        remove_weight_norm(self.conv_post)
-        self.m_source.remove_weight_norm()
-        for l in self.source_downs:
-            remove_weight_norm(l)
-        for l in self.source_resblocks:
-            l.remove_weight_norm()
+        for module in self.modules():
+            if is_parametrized(module, 'weight'):
+                remove_parametrizations(module, 'weight')
+            elif hasattr(module, 'weight_g'):
+                remove_weight_norm(module)
 
     def _stft(self, x):
         # NOTE xpu fft support depends on how torch was built, the transform is tiny (n_fft 16) so run it on cpu

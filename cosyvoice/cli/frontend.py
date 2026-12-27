@@ -25,7 +25,8 @@ import re
 import inflect
 from cosyvoice.utils.device import get_device
 from cosyvoice.utils.file_utils import logging, load_wav
-from cosyvoice.utils.frontend_utils import contains_chinese, replace_blank, replace_corner_mark, remove_bracket, spell_out_number, split_paragraph, is_only_punctuation
+from cosyvoice.utils.frontend_utils import contains_chinese, replace_blank, replace_corner_mark, remove_bracket, remove_thousands_separator, join_lines, \
+    is_inner_dot, spell_out_number, split_paragraph, is_only_punctuation
 
 
 class CosyVoiceFrontEnd:
@@ -63,7 +64,7 @@ class CosyVoiceFrontEnd:
             self.frd.set_lang_type('pinyinvg')
             self.text_frontend = 'ttsfrd'
             logging.info('use ttsfrd frontend')
-        except:
+        except Exception:
             try:
                 from wetext import Normalizer as ZhNormalizer
                 from wetext import Normalizer as EnNormalizer
@@ -71,10 +72,9 @@ class CosyVoiceFrontEnd:
                 self.en_tn_model = EnNormalizer()
                 self.text_frontend = 'wetext'
                 logging.info('use wetext frontend')
-            except:
+            except Exception:
                 self.text_frontend = ''
                 logging.info('no frontend is avaliable')
-
 
     def _extract_text_token(self, text):
         if isinstance(text, Generator):
@@ -135,17 +135,19 @@ class CosyVoiceFrontEnd:
         if text_frontend is False or text == '':
             return [text] if split is True else text
         text = text.strip()
+        if text == '':
+            return [] if split is True else text
         if self.text_frontend == 'ttsfrd':
             texts = [i["text"] for i in json.loads(self.frd.do_voicegen_frd(text))["sentences"]]
             text = ''.join(texts)
         else:
             if contains_chinese(text):
+                text = remove_thousands_separator(join_lines(text))
                 if self.text_frontend == 'wetext':
                     text = self.zh_tn_model.normalize(text)
-                text = text.replace("\n", "")
                 text = replace_blank(text)
                 text = replace_corner_mark(text)
-                text = text.replace(".", "。")
+                text = ''.join('。' if c == '.' and not is_inner_dot(text, i) else c for i, c in enumerate(text))
                 text = text.replace(" - ", "，")
                 text = remove_bracket(text)
                 text = re.sub(r'[，,、]+$', '。', text)

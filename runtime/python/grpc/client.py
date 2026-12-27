@@ -101,6 +101,10 @@ if __name__ == "__main__":
     parser.add_argument('--tts_wav',
                         type=str,
                         default='demo.wav')
+    parser.add_argument('--sample_rate',
+                        type=int,
+                        default=24000,
+                        help='sample rate of the model on the server, 24000 for CosyVoice2/3 and 22050 for CosyVoice-300M')
     args = parser.parse_args()
-    prompt_sr, target_sr = 16000, 22050
+    target_sr = args.sample_rate
     main()
