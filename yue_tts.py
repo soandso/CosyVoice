@@ -22,6 +22,7 @@ CANTONESE_SCORE = 0.9
 # the language check is often unsure about Cantonese clips shorter than this many seconds, so do not spend every try on them
 SHORT_CLIP, SHORT_CLIP_TRIES = 1.0, 3
 LEAD_IN = os.path.join(ROOT_DIR, 'asset/cantonese_lead_in.json')
+RESPELL = os.path.join(ROOT_DIR, 'asset/cantonese_respell.json')
 
 
 def add_model_args(parser):
@@ -44,9 +45,18 @@ def is_cantonese(instruct):
     return '粤' in instruct or '粵' in instruct
 
 
-def respell(text):
-    # NOTE only for the model, the words stay the same. It tends to read 這 in Mandarin, 者 sounds the same in Cantonese (ze2)
-    return text.replace('這', '者').replace('什麼', '甚麼')
+def load_words():
+    """Words that the model reads in Mandarin, with characters that sound the same in Cantonese."""
+    with open(RESPELL, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def spellings(text, words):
+    """Ways to write a text for the model only, best first. The words spoken stay the same."""
+    for word, same_sound in words.items():
+        text = text.replace(word, same_sound)
+    # NOTE the model tends to read 這 in Mandarin, 者 sounds the same in Cantonese (ze2). Often 這 is fine too, so it stays as another try
+    return list(dict.fromkeys([text.replace('這', '者').replace('什麼', '甚麼'), text]))
 
 
 def clean_text(text):
@@ -139,7 +149,7 @@ class YueTTS:
         # read the voice recording once, not for every sentence
         self.add_voice()
         self.check = self.load_check()
-        self.best_tries = {}
+        self.best_tries, self.words = {}, load_words()
         self.progress = Progress(self.cosyvoice.model)
         self.convert = str
         if not args.keep_simplified:
@@ -189,8 +199,8 @@ class YueTTS:
         from cosyvoice.utils.common import set_all_random_seed
         check = self.check if re.search('[\u3400-\u9fff]', piece) else None
         # every spelling with every lead-in, so that another try differs in more than the random numbers
-        spellings = list(dict.fromkeys([respell(piece), piece] if is_cantonese(self.args.instruct) else [piece]))
-        variants = [(text, voice) for voice in self.voices for text in spellings]
+        texts = spellings(piece, self.words) if is_cantonese(self.args.instruct) else [piece]
+        variants = [(text, voice) for voice in self.voices for text in texts]
         tries = self.args.tries if check else 1
         # NOTE a try always gives the same speech for the same seed, so go straight to the one that was best last time
         known = self.best_tries.get((piece, speed, seed))

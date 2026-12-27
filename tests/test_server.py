@@ -279,7 +279,7 @@ def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
         yield {'tts_speech': torch.full((1, 12000 if text == '你好' else 36000), len(calls) / 10)}
     check = scores and types.SimpleNamespace(score=lambda speech, rate: scores[len(calls) - 1])
     tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav', tries=tries), check=check, voices=['a', 'b'], sample_rate=24000,
-                                cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None), best_tries={})
+                                cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None), best_tries={}, words={})
     speech = yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
     assert np.allclose(speech, kept / 10)
     # the wording is only respelled for the cantonese model, and tries differ in spelling and example
@@ -291,3 +291,13 @@ def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
         winner, count = calls[kept - 1], len(calls)
         yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
         assert calls[count:] == [winner]
+
+
+def test_same_sounding_words():
+    import yue_tts
+    words = yue_tts.load_words()
+    assert all(len(word) == len(same_sound) and word != same_sound for word, same_sound in words.items())
+    # a listed word is never given to the model as written, other text is left alone
+    assert yue_tts.spellings('招牌燒賣', words) == ['椒牌消賣']
+    assert yue_tts.spellings('這是招牌', words) == ['者是椒牌', '這是椒牌']
+    assert yue_tts.spellings('真心好吃！', words) == ['真心好吃！']

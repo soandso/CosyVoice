@@ -100,4 +100,5 @@ This is in use in the A380's container. For a single command, use `sudo unshare 
 - `yue_tts.py` trims long silences that the model sometimes adds at the start or end of a sentence.
 - `yue_tts.py` gives the model a short Cantonese example (`asset/cantonese_lead_in.json`) before each text. Without it, lines in standard written Chinese such as 真心好吃 often came out in Mandarin.
 - It then checks the language of each sentence with SenseVoice Small (240 MB, downloaded once, runs on cpu) and speaks it again if it sounds Mandarin, up to `--tries` times (5). If none passes, it keeps the closest one, so a few short lines can still come out in Mandarin. Clips under a second get 3 tries, because the check is unsure about them. A sentence spoken before goes straight to its best try, until the server restarts. `--tries 1` turns the check off.
+- `asset/cantonese_respell.json` lists words that still come out in Mandarin, with characters that sound the same in Cantonese, such as 椒牌 for 招牌. Only the model sees them. Add a word there and restart the server.
 - `yue_tts.py` adds the `<|endofprompt|>` token that upstream no longer adds to CosyVoice2 instructions by itself.
