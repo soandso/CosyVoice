@@ -1,0 +1,8 @@
+# Photo translation server (see docs/photo_translation.md), separate from the speech server's environment
+rapidocr==3.10.1
+onnxruntime==1.32.0
+llama-cpp-python==0.3.38
+huggingface_hub>=1.0
+opencv-python-headless>=5.1
+pillow>=13.0
+numpy>=2.0

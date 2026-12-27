@@ -1,0 +1,15 @@
+# Copy to ~/.config/systemd/user/ and change the two paths if yours differ, see docs/photo_translation.md
+[Unit]
+Description=Photo translation, Chinese to English
+
+[Service]
+WorkingDirectory=%h/CosyVoice
+ExecStart=%h/CosyVoice/.venv-photo/bin/python photo/server.py
+Environment=PYTHONUNBUFFERED=1
+# holds PHOTO_TOKEN=..., only needed to accept other computers
+EnvironmentFile=-%h/.config/photo-translation.env
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
