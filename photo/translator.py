@@ -8,7 +8,7 @@ from huggingface_hub import hf_hub_download
 from PIL import Image, ImageOps
 
 from glossary import explain
-from layout import CJK, Line, blocks, common, similarity, split_reading, stacks
+from layout import CJK, Line, blocks, common, join, similarity, split_reading, stacks
 
 READER = ('PaddlePaddle/PaddleOCR-VL-1.8-GGUF', '160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2',
           'PaddleOCR-VL-1.8-GGUF.gguf', 'PaddleOCR-VL-1.8-GGUF-mmproj.gguf')
@@ -59,6 +59,10 @@ def crop(photo, line):
 def stack(crops):
     width = max(c.shape[1] for c in crops)
     return np.vstack([cv2.copyMakeBorder(c, 0, 0, 0, width - c.shape[1], cv2.BORDER_REPLICATE) for c in crops])
+
+
+def lines_of(text):
+    return [line.strip() for line in text.split('\n') if line.strip()]
 
 
 def chunks(todo):
@@ -125,25 +129,42 @@ class PhotoTranslator:
             if text and len(text) < 3 * len(line.text) + 10 and (line.vertical or similarity(text, line.text) >= 0.3):
                 line.text = common(text, line.text)
 
-    def ask(self, prompt, check):
+    def ask(self, prompt, follow):
+        """Return the answer to a prompt. The follow function gets the text so far with each step and can stop it."""
         text = ''
         for part in self.translator.create_chat_completion([{'role': 'user', 'content': prompt}], temperature=0, repeat_penalty=1.05,
                                                            max_tokens=1500, stream=True):
-            check()
             text += part['choices'][0]['delta'].get('content') or ''
+            follow(text)
         return text.strip()
 
-    def translate(self, group, check):
-        """Translate some blocks together, so that each one helps with the others."""
-        source = '\n'.join(block.text for block in group)
-        answer = self.ask(explain(source) + PROMPT.format(source), check)
-        answers = [line.strip() for line in answer.split('\n') if line.strip()]
+    def translate(self, group, job, done, total):
+        """Translate some blocks together, so that each one helps with the others. Each line is shown once it is written."""
+        texts, prices = zip(*(block.split_price() for block in group))
+        source = '\n'.join(texts)
+
+        def show(answers):
+            for block, answer, price in zip(group, answers, prices):
+                block.translation = join([answer, price])
+            job.update(progress=0.5 + 0.5 * (done + min(len(answers), len(group))) / total)
+
+        def follow(text):
+            job.check()
+            show(lines_of(text[:text.rfind('\n') + 1]))
+
+        answers = lines_of(self.ask(explain(source) + PROMPT.format(source), follow))
         if len(group) == 1:
             answers = [' '.join(answers)]
         elif len(answers) != len(group):
-            answers = [' '.join(self.ask(explain(block.text) + PROMPT_IN_CONTEXT.format(source, block.text), check).split()) for block in group]
-        for block, translation in zip(group, answers):
-            block.translation = translation
+            # it is not clear which line belongs to which block, so ask for them one by one
+            for block in group:
+                block.translation = None
+            answers = []
+            for text in texts:
+                answer = self.ask(explain(text) + PROMPT_IN_CONTEXT.format(source, text), lambda _: job.check())
+                answers.append(' '.join(answer.split()))
+                show(answers)
+        show(answers)
 
     def run(self, file, job):
         """Work through one photo and keep the job up to date. The job says when to stop."""
@@ -171,7 +192,6 @@ class PhotoTranslator:
         done = 0
         for group in chunks(todo):
             job.check()
-            self.translate(group, job.check)
+            self.translate(group, job, done, len(todo))
             done += len(group)
-            job.update(progress=0.5 + 0.5 * done / len(todo))
         job.update(state='done', progress=1.0)
