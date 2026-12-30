@@ -86,6 +86,31 @@ class NoFloat64(TorchDispatchMode):
         return out
 
 
+@pytest.mark.parametrize('due, whole', [(True, False), (True, True), (False, False)])
+def test_speech_in_parts(configs, monkeypatch, due, whole):
+    from cosyvoice.cli.model import WHOLE
+    model = build(configs, monkeypatch, str(GPU))
+    made, llm = [], model.llm.inference
+    monkeypatch.setattr(model.llm, 'inference', lambda **kwargs: (made.append(i) or i for i in llm(**kwargs)))
+    set_all_random_seed(0)
+    expected = next(model.tts(**inputs()))['tts_speech'].shape[1]
+    tokens = made[:]
+    made.clear()
+    set_all_random_seed(0)
+    parts = model.tts_parts(lambda: due, first_tokens=4, next_tokens=4, lookahead=2, **inputs())
+    speech = [next(parts)]
+    if whole and not speech[0][1]:
+        assert parts.send(WHOLE) is None
+        speech = []
+    speech += list(parts)
+    # the words must not depend on how the speech is cut
+    assert made == tokens
+    assert sum(i.shape[1] for i, _ in speech) == expected and all(torch.isfinite(i).all() for i, _ in speech)
+    assert [last for _, last in speech] == [False] * (len(speech) - 1) + [True]
+    assert not due or whole or len(speech) > 1
+    assert not model.tts_speech_token_dict and not model.hift_cache_dict
+
+
 @pytest.mark.parametrize('stream', [False, True])
 def test_tts_end_to_end(configs, monkeypatch, stream):
     model = build(configs, monkeypatch, str(GPU))

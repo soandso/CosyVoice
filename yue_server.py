@@ -5,9 +5,11 @@ curl -H 'Content-Type: application/json' -d '{"text": "你好"}' http://127.0.0.
 
 Open http://127.0.0.1:50050 in a browser for a page to type into.
 Add "id": "abc" to the request to follow it at /progress/abc.
+Add "stream": true to get the speech while it is being made, as raw samples: 16 bit little endian, 24 kHz, mono.
 To accept other computers, set YUE_TTS_TOKEN and pass --host. Clients then send "Authorization: Bearer <token>".
 """
 import argparse
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -16,6 +18,7 @@ import ipaddress
 import json
 import logging
 import os
+import queue
 import re
 import select
 import socket
@@ -108,6 +111,58 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def reply_early(self, parts):
+        """Send speech while it is being made. Returns False when there was none, then nothing was sent."""
+        ready, failed, writer = queue.Queue(), threading.Event(), None
+
+        def write():
+            # NOTE in a thread, so a slow connection does not hold up the speech or the next request
+            sent = 0
+            try:
+                self.connection.settimeout(SEND_TIMEOUT)
+                while True:
+                    data = ready.get()
+                    if data is None:
+                        # without this end mark the client knows that the speech is not complete
+                        self.wfile.write(b'' if failed.is_set() else b'0\r\n\r\n')
+                        break
+                    self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
+                    sent += len(data)
+                self.connection.settimeout(IDLE_TIMEOUT + sent / 20000)
+            except OSError:
+                failed.set()
+        try:
+            for part in parts:
+                if writer is None:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'audio/pcm;rate={};channels=1'.format(self.tts.sample_rate))
+                    self.send_header('Transfer-Encoding', 'chunked')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.end_headers()
+                    writer = threading.Thread(target=write)
+                    writer.start()
+                ready.put((part.clip(-1, 1) * 32767).astype('<i2').tobytes())
+                if failed.is_set() or self.client_left():
+                    failed.set()
+                    break
+        except Exception:
+            if writer is None:
+                raise
+            logging.exception('synthesis failed')
+            failed.set()
+        self.finish_early = writer, ready, failed
+        return writer is not None
+
+    def end_early(self):
+        """Wait until the client has all of the speech."""
+        writer, ready, failed = self.finish_early
+        ready.put(None)
+        writer.join()
+        if failed.is_set():
+            self.close_connection = True
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_WR)
+
     def log_request(self, code='-', size='-'):
         # clients ask for progress about once a second, keep that out of the log
         if not self.path.startswith('/progress/'):
@@ -167,10 +222,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if audio_format not in FORMATS:
                 raise ValueError
+            stream = request.get('stream', False)
+            if not isinstance(stream, bool):
+                raise ValueError
             if request_id is not None and not re.fullmatch('[0-9A-Za-z-]{1,64}', request_id):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
-            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0 to 4294967295, "format": "wav" or "mp3"}')
+            return self.reply(400, b'expected {"text": "...", "speed": 0.5 to 2.0, "seed": 0 to 4294967295, "format": "wav" or "mp3", "stream": true or false}')
         try:
             # one sentence at a time, the card has memory for one
             with self.lock:
@@ -179,7 +237,11 @@ class Handler(BaseHTTPRequestHandler):
                     return None
                 Handler.current = request_id
                 try:
-                    speech = self.tts.speak(text, speed, seed)
+                    if stream:
+                        with contextlib.closing(self.tts.speak_parts(text, speed, seed)) as parts:
+                            speech = [0] if self.reply_early(parts) else []
+                    else:
+                        speech = self.tts.speak(text, speed, seed)
                 finally:
                     Handler.current = None
         except Exception:
@@ -187,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(500, b'synthesis failed, see the server log')
         if len(speech) == 0:
             return self.reply(400, b'nothing to say')
+        if stream:
+            return self.end_early()
         clip = io.BytesIO()
         soundfile.write(clip, speech, self.tts.sample_rate, format=audio_format.upper())
         self.reply(200, clip.getvalue(), FORMATS[audio_format])

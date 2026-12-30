@@ -21,6 +21,8 @@ END_OF_PROMPT = '<|endofprompt|>'
 CANTONESE_SCORE = 0.9
 # the language check is often unsure about Cantonese clips shorter than this many seconds, so do not spend every try on them
 SHORT_CLIP, SHORT_CLIP_TRIES = 1.0, 3
+# speech may be heard before all of a sentence is made, once this many seconds of its start sound Cantonese
+EARLY_CHECK = 1.2
 LEAD_IN = os.path.join(ROOT_DIR, 'asset/cantonese_lead_in.json')
 RESPELL = os.path.join(ROOT_DIR, 'asset/cantonese_respell.json')
 
@@ -76,6 +78,46 @@ def trim_silence(speech, sample_rate, pad=0.15):
     return speech[max(0, start - pad): end + pad]
 
 
+class SilenceTrimmer:
+    """trim_silence for speech that comes in parts. A pause is held back until more speech follows."""
+
+    def __init__(self, sample_rate):
+        self.sample_rate, self.speech, self.sent, self.start = sample_rate, None, 0, None
+
+    def add(self, part, last=False, pad=0.15):
+        import librosa
+        import numpy as np
+        self.speech = part if self.speech is None else np.concatenate([self.speech, part])
+        _, (start, end) = librosa.effects.trim(self.speech, top_db=40)
+        pad = int(pad * self.sample_rate)
+        if self.start is None:
+            self.sent = self.start = max(0, start - pad)
+        # NOTE before the end only up to the last sound, how long the pause gets is not known yet
+        end = max(self.sent, end + pad if last else end)
+        ready, self.sent = self.speech[self.sent: end], min(end, len(self.speech))
+        return ready
+
+
+class Listener:
+    """Follows how much speech is still to be heard, to make the next part just in time. Longer parts sound better and cost less."""
+
+    def __init__(self):
+        self.until, self.asked, self.cost = 0.0, None, 0.7
+
+    def due(self):
+        now = time.time()
+        if now < self.until - 1.5 * self.cost - 0.2:
+            return False
+        self.asked = now
+        return True
+
+    def hears(self, seconds):
+        now = time.time()
+        if self.asked is not None:
+            self.cost, self.asked = now - self.asked, None
+        self.until = max(self.until, now) + seconds
+
+
 class Progress:
     """Estimates how much of a text is spoken. Another thread may call value() while speak() runs."""
     TOKENS_PER_CHARACTER = 6
@@ -97,7 +139,7 @@ class Progress:
         self.steps += 1
 
     def finish_piece(self):
-        if self.flow_started:
+        if self.flow_started and self.steps <= self.model.flow.n_timesteps:
             # the balance between the stages differs a lot between devices, so learn it from the last piece
             self.llm_share = (self.flow_started - self.started) / max(time.time() - self.started, 1e-3)
         self.done += 1
@@ -195,9 +237,13 @@ class YueTTS:
             warm_up(self.cosyvoice.model, self.cosyvoice.frontend.spk2info[self.voices[0]]['flow_prompt_speech_token'].shape[1])
             self.speak('你好。')
 
-    def speak_piece(self, piece, speed, seed):
-        """Speak one sentence, again if it came out in Mandarin. The model picks at random, so another try often differs."""
+    def speak_piece(self, piece, speed, seed, listener=None):
+        """Speak one sentence, again if it came out in Mandarin. The model picks at random, so another try often differs.
+
+        Yields the speech in one part. With a listener, in several parts while it is being made, once its start sounds Cantonese.
+        """
         import numpy as np
+        from cosyvoice.cli.model import WHOLE
         from cosyvoice.utils.common import set_all_random_seed
         check = self.check if re.search('[\u3400-\u9fff]', piece) else None
         # every spelling with every lead-in, so that another try differs in more than the random numbers
@@ -212,35 +258,80 @@ class YueTTS:
                 self.progress.start_piece()
             text, voice = variants[attempt % len(variants)]
             set_all_random_seed((seed + attempt) % 2 ** 32)
-            outs = self.cosyvoice.inference_zero_shot(text, '', self.args.prompt_wav, zero_shot_spk_id=voice, speed=speed, text_frontend=False)
-            speech = np.concatenate([trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate) for i in outs])
+            if listener:
+                parts, trimmer = self.speech_parts(text, voice, speed, listener), SilenceTrimmer(self.sample_rate)
+                try:
+                    part, last = next(parts)
+                    start = trimmer.add(part, last)
+                    if not last and (known is not None or not check or
+                                     (len(start) * speed >= EARLY_CHECK * self.sample_rate and check.score(start, self.sample_rate) >= CANTONESE_SCORE)):
+                        self.remember(piece, speed, seed, attempt)
+                        logging.info('sentence of {} characters: {} tries, played early'.format(len(piece), done + 1))
+                        yield start
+                        for part, last in parts:
+                            yield trimmer.add(part, last)
+                        return
+                    if not last:
+                        # its start may be in Mandarin, so finish it and check all of it
+                        parts.send(WHOLE)
+                        part, last = next(parts)
+                finally:
+                    parts.close()
+                speech = trim_silence(part, self.sample_rate)
+            else:
+                outs = self.cosyvoice.inference_zero_shot(text, '', self.args.prompt_wav, zero_shot_spk_id=voice, speed=speed, text_frontend=False)
+                speech = np.concatenate([trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate) for i in outs])
             done += 1
             if known is not None:
-                return speech
+                yield speech
+                return
             score = check.score(speech, self.sample_rate) if check else 1.0
             if score > best_score:
                 best, best_score, best_attempt = speech, score, attempt
             if score >= CANTONESE_SCORE or (done >= SHORT_CLIP_TRIES and len(best) * speed < SHORT_CLIP * self.sample_rate):
                 break
         if check:
-            if len(self.best_tries) >= 10000:
-                self.best_tries.clear()
-            self.best_tries[piece, speed, seed] = best_attempt
+            self.remember(piece, speed, seed, best_attempt)
             logging.info('sentence of {} characters: {} tries, cantonese score {:.2f}'.format(len(piece), done, best_score))
-        return best
+        yield best
+
+    def remember(self, piece, speed, seed, attempt):
+        if len(self.best_tries) >= 10000:
+            self.best_tries.clear()
+        self.best_tries[piece, speed, seed] = attempt
+
+    def speech_parts(self, text, voice, speed, listener):
+        frontend = self.cosyvoice.frontend
+        parts = self.cosyvoice.model.tts_parts(listener.due, speed=speed, **frontend.frontend_zero_shot(text, '', self.args.prompt_wav, self.sample_rate, voice))
+        try:
+            answer = None
+            while True:
+                part = parts.send(answer)
+                answer = yield part and (part[0].squeeze(0).numpy(), part[1])
+        except StopIteration:
+            pass
+        finally:
+            parts.close()
 
     def speak(self, text, speed=1.0, seed=0):
         """Return mono float32 samples, empty if there is nothing to say."""
         import numpy as np
+        return np.concatenate([np.zeros(0, dtype=np.float32), *self.speak_parts(text, speed, seed, early=False)])
+
+    def speak_parts(self, text, speed=1.0, seed=0, early=True):
+        """Yield mono float32 samples to play one after another, the first as early as possible."""
         pieces = self.cosyvoice.frontend.text_normalize(self.convert(clean_text(text)), split=True)
         # NOTE a second time, numbers and dates are written out in simplified characters
         pieces = [self.convert(i) for i in pieces if i.strip()]
         self.progress.start(pieces)
-        chunks = []
+        listener = Listener() if early else None
         for piece in pieces:
-            chunks.append(self.speak_piece(piece, speed, seed))
+            for part in self.speak_piece(piece, speed, seed, listener):
+                if listener:
+                    listener.hears(len(part) / self.sample_rate)
+                if len(part):
+                    yield part
             self.progress.finish_piece()
-        return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
 
 def main():

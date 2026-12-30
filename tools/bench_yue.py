@@ -105,6 +105,14 @@ def main():
             for _ in range(2):
                 seconds, speech = timed(lambda text=text: tts.speak(text))
                 print('{:.1f} s of speech in {:.2f} s'.format(len(speech) / tts.sample_rate, seconds), flush=True)
+            # each part must arrive before the ones before it have been heard, or there is a gap
+            start, length, gaps, first = time.time(), 0.0, 0.0, None
+            for part in tts.speak_parts(text):
+                now = time.time() - start
+                first = first or now
+                gaps += max(0.0, now - first - length - gaps)
+                length += len(part) / tts.sample_rate
+            print('    early: first sound after {:.2f} s, all after {:.2f} s, gaps {:.2f} s'.format(first, time.time() - start, gaps), flush=True)
 
 
 if __name__ == '__main__':
