@@ -180,8 +180,9 @@ function newClip(text) {
       buffer.copyToChannel(samples, 0);
       source.buffer = buffer;
       source.connect(context.destination);
-      // each part starts exactly where the last one ends, or a moment from now when it came too late
-      end = Math.max(end, context.currentTime + 0.1);
+      // each part starts exactly where the last one ends, or a moment from now when it came too late.
+      // The wait at the start hides delays later on, which added up to 0.75 s in long sentences on an A380
+      if (end < context.currentTime) end = context.currentTime + (text.length > 20 ? 0.8 : 0.2);
       source.start(end);
       end += buffer.duration;
       playing += 1;

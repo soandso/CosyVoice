@@ -152,12 +152,41 @@ def test_plays_early_once_cantonese(first_scores, whole_scores, parts, tries):
     tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct='用粤语说这句话', prompt_wav='x.wav', tries=5), voices=['a', 'b'], sample_rate=24000, best_tries={},
                                 words={}, progress=types.SimpleNamespace(start_piece=lambda: None), speech_parts=speech_parts,
                                 check=types.SimpleNamespace(score=lambda speech, rate: scores[36000 if len(speech) < 40000 else 72000].pop(0)))
-    tts.remember = lambda *args: yue_tts.YueTTS.remember(tts, *args)
+    tts.remember, tts.is_noise = lambda *args: yue_tts.YueTTS.remember(tts, *args), lambda *args: yue_tts.YueTTS.is_noise(tts, *args)
     heard = list(yue_tts.YueTTS.speak_piece(tts, '你好嗎', 1.0, 0, yue_tts.Listener()))
     assert len(heard) == parts and abs(sum(map(len, heard)) - 72000) < 200
     assert len(started) == tries and not any(scores.values())
     # the same text again plays its best try early, without a check
     assert len(list(yue_tts.YueTTS.speak_piece(tts, '你好嗎', 1.0, 0, yue_tts.Listener()))) == 2
+
+
+@pytest.mark.parametrize('again_is_noise', [False, True])
+def test_noise_is_not_played(again_is_noise):
+    import yue_tts
+    tone = (np.sin(np.arange(36000) / 10) / 10).astype(np.float32)
+    noise = np.random.default_rng(0).uniform(-0.8, 0.8, 72000).astype(np.float32)
+    stopped = []
+
+    def speech_parts(text, voice, speed, listener):
+        try:
+            yield tone, False
+            yield tone, False
+            yield noise, False
+            raise AssertionError('goes on after noise')
+        finally:
+            stopped.append(True)
+
+    def speak_whole(text, voice, speed):
+        assert stopped
+        return np.concatenate([tone, tone, noise if again_is_noise else tone])
+    tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct='用粤语说这句话', prompt_wav='x.wav', tries=5), voices=['a'], sample_rate=24000, best_tries={},
+                                words={}, speech_parts=speech_parts, speak_whole=speak_whole, remember=lambda *args: None,
+                                check=types.SimpleNamespace(score=lambda speech, rate: 0.95 if abs(speech).max() < 0.2 else 0.1))
+    tts.is_noise = lambda *args: yue_tts.YueTTS.is_noise(tts, *args)
+    speech = np.concatenate(list(yue_tts.YueTTS.speak_piece(tts, '你好嗎', 1.0, 0, yue_tts.Listener())))
+    # the good speech is heard once, without a gap or a repeat
+    assert abs(len(speech) - 36000 * (2 if again_is_noise else 3)) < 200
+    assert abs(speech - np.concatenate([tone] * 3)[:len(speech)]).max() < 1e-6 and abs(speech).max() < 0.2
 
 
 def test_returns_mp3(url):
@@ -380,6 +409,7 @@ def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
     tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav', tries=tries), check=check, voices=['a', 'b'], sample_rate=24000,
                                 cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None), best_tries={}, words={})
     tts.remember = lambda *args: yue_tts.YueTTS.remember(tts, *args)
+    tts.speak_whole = lambda *args: yue_tts.YueTTS.speak_whole(tts, *args)
     speech, = yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
     assert np.allclose(speech, kept / 10)
     # the wording is only respelled for the cantonese model, and tries differ in spelling and example
