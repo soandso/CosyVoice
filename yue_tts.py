@@ -29,7 +29,9 @@ def add_model_args(parser):
     parser.add_argument('--prompt-wav', required=True, help='recording of the voice to copy, up to 30s, 16kHz or higher')
     parser.add_argument('--model', default='ASLP-lab/Cosyvoice2-Yue', help='huggingface repo id or local directory')
     parser.add_argument('--device', help='xpu, xpu:1, cuda or cpu, picked automatically by default')
-    parser.add_argument('--openvino', metavar='DEVICE', help='run the two heavy stages with OpenVINO on CPU or GPU, the rest runs on --device')
+    parser.add_argument('--openvino', metavar='DEVICE', help='run the three heavy stages with OpenVINO on CPU or GPU, the rest runs on --device')
+    parser.add_argument('--llm-weights', choices=['int8', 'f16'], default='int8', help='for --openvino, int8 is faster')
+    parser.add_argument('--flow-steps', type=int, default=5, help='steps to shape the sound, up to 10. Fewer is faster but can sound rougher')
     parser.add_argument('--fp16', action='store_true', help='half precision, uses less gpu memory')
     parser.add_argument('--instruct', default='用粤语说这句话')
     parser.add_argument('--tries', type=int, default=5, help='speak a sentence up to this many times until it sounds Cantonese, 1 turns the check off')
@@ -77,7 +79,6 @@ def trim_silence(speech, sample_rate, pad=0.15):
 class Progress:
     """Estimates how much of a text is spoken. Another thread may call value() while speak() runs."""
     TOKENS_PER_CHARACTER = 6
-    FLOW_STEPS = 10
 
     def __init__(self, model):
         self.model, self.llm_share = model, 0.5
@@ -107,7 +108,7 @@ class Progress:
         if done >= len(lengths):
             return 1.0 if lengths else 0.0
         if self.steps:
-            piece = self.llm_share + (1 - self.llm_share) * min((self.steps - 1) / self.FLOW_STEPS, 1)
+            piece = self.llm_share + (1 - self.llm_share) * min((self.steps - 1) / self.model.flow.n_timesteps, 1)
         else:
             # NOTE the number of speech tokens is not known in advance, so stop short of the end of the stage
             tokens = sum(len(i) for i in list(self.model.tts_speech_token_dict.values()))
@@ -145,7 +146,8 @@ class YueTTS:
             # NOTE one folder per model, named after its weights files so another model does not reuse it
             weights = [os.stat(os.path.join(model_dir, name)) for name in ['llm.pt', 'flow.pt']]
             name = '-'.join('{}-{}'.format(i.st_size, int(i.st_mtime)) for i in weights)
-            use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino)
+            use_openvino(self.cosyvoice.model, os.path.join(cache, name), args.openvino, args.llm_weights)
+        self.cosyvoice.model.flow.n_timesteps = args.flow_steps
         # read the voice recording once, not for every sentence
         self.add_voice()
         self.check = self.load_check()

@@ -148,7 +148,7 @@ def test_progress_estimate():
     from yue_tts import Progress
     hooks = []
     estimator = types.SimpleNamespace(register_forward_pre_hook=hooks.append)
-    model = types.SimpleNamespace(tts_speech_token_dict={}, flow=types.SimpleNamespace(decoder=types.SimpleNamespace(estimator=estimator)))
+    model = types.SimpleNamespace(tts_speech_token_dict={}, flow=types.SimpleNamespace(n_timesteps=10, decoder=types.SimpleNamespace(estimator=estimator)))
     progress = Progress(model)
     seen = [progress.value()]
     progress.start(['一二三', '四五六'])

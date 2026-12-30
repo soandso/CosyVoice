@@ -3,4 +3,5 @@
 torch==2.8.0+cpu
 torchaudio==2.8.0+cpu
 openvino==2026.5.1
+nncf==3.5.0
 -r requirements-inference.txt

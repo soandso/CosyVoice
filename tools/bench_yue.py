@@ -14,19 +14,17 @@ sys.path[:0] = [ROOT_DIR, os.path.join(ROOT_DIR, 'third_party/Matcha-TTS')]
 
 
 def main():
+    from yue_tts import YueTTS, add_model_args, format_instruct
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--model', default='ASLP-lab/Cosyvoice2-Yue')
-    parser.add_argument('--prompt-wav', default=os.path.join(ROOT_DIR, 'asset/zero_shot_prompt.wav'))
-    parser.add_argument('--device')
-    parser.add_argument('--openvino', metavar='DEVICE', help='time the OpenVINO version on CPU or GPU')
-    parser.add_argument('--instruct', default='用粤语说这句话')
-    parser.add_argument('--fp16', action='store_true', default=False, help=argparse.SUPPRESS)
-    parser.add_argument('--keep-simplified', action='store_true', help=argparse.SUPPRESS)
+    add_model_args(parser)
+    parser.set_defaults(tries=1)
+    for action in parser._actions:
+        if action.dest == 'prompt_wav':
+            action.required, action.default = False, os.path.join(ROOT_DIR, 'asset/zero_shot_prompt.wav')
     parser.add_argument('--tokens', type=int, default=75, help='speech tokens to make, 25 is one second')
     parser.add_argument('--quick', action='store_true')
     args = parser.parse_args()
 
-    from yue_tts import YueTTS, format_instruct
     import torch
     from cosyvoice.utils.common import set_all_random_seed
     from cosyvoice.utils.device import autocast
@@ -47,7 +45,7 @@ def main():
 
     print('torch {} on {}'.format(torch.__version__, device))
     if args.openvino:
-        print('language model and flow on openvino {}'.format(args.openvino))
+        print('openvino {}, {} language model, {} flow steps'.format(args.openvino, args.llm_weights, args.flow_steps))
     if device.type == 'xpu':
         print(torch.xpu.get_device_properties(device))
 
@@ -98,6 +96,15 @@ def main():
                     with torch.autocast(device.type, enabled=False):
                         hift_seconds, _ = timed(lambda mel=mel: model.hift.inference(speech_feat=mel.float()))
                     print('flow {:18} {:7.2f} s    vocoder {:7.2f} s    for {:.1f} s of speech'.format(name, seconds, hift_seconds, length / 25), flush=True)
+
+    if args.openvino:
+        print('\n== whole sentences, without the language check ==')
+        seconds, _ = timed(tts.warm_up)
+        print('warm up {:.1f} s'.format(seconds))
+        for text in ['真心好吃！', '今日天氣好好，不如出去行下啦。', '我哋聽日朝早喺車站見面，跟住一齊去海邊影相，好唔好呀？']:
+            for _ in range(2):
+                seconds, speech = timed(lambda text=text: tts.speak(text))
+                print('{:.1f} s of speech in {:.2f} s'.format(len(speech) / tts.sample_rate, seconds), flush=True)
 
 
 if __name__ == '__main__':
