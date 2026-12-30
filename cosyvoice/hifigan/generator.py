@@ -207,6 +207,7 @@ class SineGen2(torch.nn.Module):
                  flag_for_pulse=False,
                  causal=False):
         super(SineGen2, self).__init__()
+        self.generator = None  # its own random numbers instead of the global ones
         self.sine_amp = sine_amp
         self.noise_std = noise_std
         self.harmonic_num = harmonic_num
@@ -238,7 +239,7 @@ class SineGen2(torch.nn.Module):
         if self.training is False and self.causal is True:
             rad_values[:, 0, :] = rad_values[:, 0, :] + self.rand_ini.to(rad_values.device)
         else:
-            rand_ini = torch.rand(f0_values.shape[0], f0_values.shape[2], device=f0_values.device)
+            rand_ini = torch.rand(f0_values.shape[0], f0_values.shape[2], generator=self.generator, device=f0_values.device)
             rand_ini[:, 0] = 0
             rad_values[:, 0, :] = rad_values[:, 0, :] + rand_ini
 
@@ -305,7 +306,7 @@ class SineGen2(torch.nn.Module):
         if self.training is False and self.causal is True:
             noise = noise_amp * self.sine_waves[:, :sine_waves.shape[1]].to(sine_waves.device)
         else:
-            noise = noise_amp * torch.randn_like(sine_waves)
+            noise = noise_amp * torch.randn(sine_waves.shape, generator=self.generator, device=sine_waves.device, dtype=sine_waves.dtype)
 
         # first: set the unvoiced part to 0 by uv
         # then: additive noise
@@ -367,7 +368,7 @@ class SourceModuleHnNSF(torch.nn.Module):
         if self.training is False and self.causal is True:
             noise = self.uv[:, :uv.shape[1]] * self.sine_amp / 3
         else:
-            noise = torch.randn_like(uv) * self.sine_amp / 3
+            noise = torch.randn(uv.shape, generator=getattr(self.l_sin_gen, 'generator', None), device=uv.device, dtype=uv.dtype) * self.sine_amp / 3
         return sine_merge, noise, uv
 
 
@@ -504,6 +505,15 @@ class HiFTGenerator(nn.Module):
         s_stft_real, s_stft_imag = self._stft(s.squeeze(1))
         s_stft = torch.cat([s_stft_real, s_stft_imag], dim=1)
 
+        x = self.decode_spectrum(x, s_stft)
+        magnitude = torch.exp(x[:, :self.istft_params["n_fft"] // 2 + 1, :])
+        phase = torch.sin(x[:, self.istft_params["n_fft"] // 2 + 1:, :])  # actually, sin is redundancy
+
+        x = self._istft(magnitude, phase)
+        x = torch.clamp(x, -self.audio_limit, self.audio_limit)
+        return x
+
+    def decode_spectrum(self, x: torch.Tensor, s_stft: torch.Tensor) -> torch.Tensor:
         x = self.conv_pre(x)
         for i in range(self.num_upsamples):
             x = F.leaky_relu(x, self.lrelu_slope)
@@ -527,11 +537,6 @@ class HiFTGenerator(nn.Module):
 
         x = F.leaky_relu(x)
         x = self.conv_post(x)
-        magnitude = torch.exp(x[:, :self.istft_params["n_fft"] // 2 + 1, :])
-        phase = torch.sin(x[:, self.istft_params["n_fft"] // 2 + 1:, :])  # actually, sin is redundancy
-
-        x = self._istft(magnitude, phase)
-        x = torch.clamp(x, -self.audio_limit, self.audio_limit)
         return x
 
     def forward(

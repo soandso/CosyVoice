@@ -36,6 +36,14 @@ class FakeTTS:
             raise RuntimeError
         return np.zeros(2400, dtype=np.float32)
 
+    def speak_parts(self, text, speed, seed):
+        yield self.speak(text, speed, seed) + 0.5
+        if text == 'break':
+            raise RuntimeError
+        self.started.set()
+        assert text != 'wait' or self.finish.wait(10)
+        yield np.full(1200, -2, dtype=np.float32)
+
 
 @pytest.fixture
 def url(monkeypatch):
@@ -59,6 +67,97 @@ def post(url, body, content_type='application/json', **headers):
 def test_returns_wav(url):
     status, body = post(url, json.dumps({'text': '你好'}))
     assert status == 200 and body[:4] == b'RIFF'
+
+
+def test_streams_while_speaking(url):
+    host = url.split('/')[2]
+    connection = http.client.HTTPConnection(host, timeout=10)
+    ask = lambda text: connection.request('POST', '/tts', json.dumps({'text': text, 'stream': True}), {'Content-Type': 'application/json'}) or connection.getresponse()
+    response = ask('wait')
+    assert response.status == 200 and response.getheader('Content-Type') == 'audio/pcm;rate=24000;channels=1'
+    # the first part is here before the second is made
+    assert (np.frombuffer(response.read(4800), '<i2') == 16383).all()
+    Handler.tts.finish.set()
+    assert (np.frombuffer(response.read(), '<i2') == -32767).all()
+    # the connection still works, and a failure before any speech is reported as usual
+    assert ask('boom').read() == b'synthesis failed, see the server log'
+    assert len(ask('你好').read()) == 7200
+    # a failure after the start must not look like the end
+    with pytest.raises(http.client.IncompleteRead):
+        ask('break').read()
+    assert post(url, json.dumps({'text': '你好', 'stream': 'yes'}))[0] == 400
+
+
+def test_stream_stops_when_client_leaves(url, monkeypatch):
+    closed = threading.Event()
+
+    def speak_parts(*args):
+        try:
+            while True:
+                yield np.zeros(2400, dtype=np.float32)
+                closed.wait(0.01)
+        finally:
+            closed.set()
+    monkeypatch.setattr(Handler.tts, 'speak_parts', speak_parts)
+    connection = http.client.HTTPConnection(url.split('/')[2], timeout=10)
+    connection.request('POST', '/tts', json.dumps({'text': '你好', 'stream': True}), {'Content-Type': 'application/json'})
+    response = connection.getresponse()
+    response.read(10)
+    response.close()
+    connection.close()
+    assert closed.wait(5)
+
+
+def test_silence_trimmed_from_parts():
+    import yue_tts
+    tone = np.sin(np.arange(24000) / 10).astype(np.float32)
+    quiet = np.zeros(24000, dtype=np.float32)
+    speech = np.concatenate([quiet, tone, quiet, tone, quiet])
+    trimmer = yue_tts.SilenceTrimmer(24000)
+    parts = [trimmer.add(speech[i: i + 30000], i == 90000) for i in range(0, 120000, 30000)]
+    assert np.array_equal(np.concatenate(parts), yue_tts.trim_silence(speech, 24000))
+
+
+def test_listener_asks_just_in_time(monkeypatch):
+    import yue_tts
+    now = [100.0]
+    monkeypatch.setattr(yue_tts.time, 'time', lambda: now[0])
+    listener = yue_tts.Listener()
+    assert listener.due()
+    now[0] += 1  # it took a second to make this part of 5 seconds
+    listener.hears(5)
+    assert not listener.due()
+    now[0] += 3.4
+    assert listener.due()
+
+
+@pytest.mark.parametrize('first_scores, whole_scores, parts, tries', [
+    ([0.95], [], 2, 1),  # the start sounds Cantonese, so it plays while the rest is made
+    ([0.5], [0.95], 1, 1),  # unsure about the start, but all of it is good
+    ([0.1, 0.95], [0.1], 2, 2),  # nothing of the bad try is heard
+])
+def test_plays_early_once_cantonese(first_scores, whole_scores, parts, tries):
+    import yue_tts
+    from cosyvoice.cli.model import WHOLE
+    tone, started = np.sin(np.arange(36000) / 10).astype(np.float32), []
+
+    def speech_parts(text, voice, speed, listener):
+        started.append(text)
+        if (yield tone, False) == WHOLE:
+            yield None
+            yield np.concatenate([tone, tone]), True
+        else:
+            yield tone, True
+    scores = {36000: list(first_scores), 72000: list(whole_scores)}
+    tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct='用粤语说这句话', prompt_wav='x.wav', tries=5), voices=['a', 'b'], sample_rate=24000, best_tries={},
+                                words={}, progress=types.SimpleNamespace(start_piece=lambda: None), speech_parts=speech_parts,
+                                check=types.SimpleNamespace(score=lambda speech, rate: scores[36000 if len(speech) < 40000 else 72000].pop(0)))
+    tts.remember = lambda *args: yue_tts.YueTTS.remember(tts, *args)
+    heard = list(yue_tts.YueTTS.speak_piece(tts, '你好嗎', 1.0, 0, yue_tts.Listener()))
+    assert len(heard) == parts and abs(sum(map(len, heard)) - 72000) < 200
+    assert len(started) == tries and not any(scores.values())
+    # the same text again plays its best try early, without a check
+    assert len(list(yue_tts.YueTTS.speak_piece(tts, '你好嗎', 1.0, 0, yue_tts.Listener()))) == 2
 
 
 def test_returns_mp3(url):
@@ -148,7 +247,7 @@ def test_progress_estimate():
     from yue_tts import Progress
     hooks = []
     estimator = types.SimpleNamespace(register_forward_pre_hook=hooks.append)
-    model = types.SimpleNamespace(tts_speech_token_dict={}, flow=types.SimpleNamespace(decoder=types.SimpleNamespace(estimator=estimator)))
+    model = types.SimpleNamespace(tts_speech_token_dict={}, flow=types.SimpleNamespace(n_timesteps=10, decoder=types.SimpleNamespace(estimator=estimator)))
     progress = Progress(model)
     seen = [progress.value()]
     progress.start(['一二三', '四五六'])
@@ -280,7 +379,8 @@ def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
     check = scores and types.SimpleNamespace(score=lambda speech, rate: scores[len(calls) - 1])
     tts = types.SimpleNamespace(args=types.SimpleNamespace(instruct=instruct, prompt_wav='x.wav', tries=tries), check=check, voices=['a', 'b'], sample_rate=24000,
                                 cosyvoice=types.SimpleNamespace(inference_zero_shot=inference), progress=types.SimpleNamespace(start_piece=lambda: None), best_tries={}, words={})
-    speech = yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
+    tts.remember = lambda *args: yue_tts.YueTTS.remember(tts, *args)
+    speech, = yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
     assert np.allclose(speech, kept / 10)
     # the wording is only respelled for the cantonese model, and tries differ in spelling and example
     assert calls[0][0] == (text.replace('這', '者') if check else text)
@@ -289,7 +389,7 @@ def test_speaks_again_until_cantonese(text, instruct, scores, tries, kept):
     if check:
         # the same text again goes straight to the best try
         winner, count = calls[kept - 1], len(calls)
-        yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0)
+        list(yue_tts.YueTTS.speak_piece(tts, text, 1.0, 0))
         assert calls[count:] == [winner]
 
 

@@ -66,7 +66,17 @@ Measured on the A380, for 1.6 seconds of speech:
 
 It used about 1 GB of the card's memory. With the model loaded, a short sentence of 3.6 seconds took about 4.5 seconds. Because new lengths are slow, `yue_server.py` prepares a set of lengths when it starts, and the flow stage pads to them. With that, new sentences are as fast as repeated ones.
 
-`yue_server.py` takes the same options. `--openvino CPU` runs both stages on the CPU instead. The first run converts the model, which takes under a minute, and keeps about 2 GB in `~/.cache/yue-tts`. Delete that folder to undo it. To time each stage, run `python tools/bench_yue.py --device cpu --openvino GPU`.
+With 8 bit weights for the language model, 5 flow steps and the vocoder on the card too, which are the defaults now, 5.7 seconds of speech took 3.4 to 3.9 seconds. That is before the language check.
+
+### Hear speech while it is being made
+
+Send `"stream": true` to `/tts` to get the speech in parts, as raw samples (16 bit little endian, 24 kHz, mono). The web page does this. The first part is about 1.4 seconds long, and it is sent once it sounds Cantonese to the language check. If the check is unsure, the sentence is made in full and checked as before. A sentence that turns to Mandarin after its first part is not caught. In 162 test clips, checking only the first 1.3 seconds passed 0 of the 38 clips that fail the full check.
+
+When making the speech fails halfway, the answer ends without the usual end mark, so clients see a broken connection and not a short clip. To stop early, close the connection.
+
+### Options
+
+`yue_server.py` takes the same options. `--openvino CPU` runs these stages on the CPU instead. `--llm-weights f16 --flow-steps 10` gives the slower, uncompressed version. The first run converts the model, which takes under a minute, and keeps about 2 GB in `~/.cache/yue-tts`. Delete that folder to undo it. To time each stage, run `python tools/bench_yue.py --device cpu --openvino GPU`.
 
 ### If OpenVINO crashes in a container
 

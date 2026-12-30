@@ -86,6 +86,31 @@ class NoFloat64(TorchDispatchMode):
         return out
 
 
+@pytest.mark.parametrize('due, whole', [(True, False), (True, True), (False, False)])
+def test_speech_in_parts(configs, monkeypatch, due, whole):
+    from cosyvoice.cli.model import WHOLE
+    model = build(configs, monkeypatch, str(GPU))
+    made, llm = [], model.llm.inference
+    monkeypatch.setattr(model.llm, 'inference', lambda **kwargs: (made.append(i) or i for i in llm(**kwargs)))
+    set_all_random_seed(0)
+    expected = next(model.tts(**inputs()))['tts_speech'].shape[1]
+    tokens = made[:]
+    made.clear()
+    set_all_random_seed(0)
+    parts = model.tts_parts(lambda: due, first_tokens=4, next_tokens=4, lookahead=2, **inputs())
+    speech = [next(parts)]
+    if whole and not speech[0][1]:
+        assert parts.send(WHOLE) is None
+        speech = []
+    speech += list(parts)
+    # the words must not depend on how the speech is cut
+    assert made == tokens
+    assert sum(i.shape[1] for i, _ in speech) == expected and all(torch.isfinite(i).all() for i, _ in speech)
+    assert [last for _, last in speech] == [False] * (len(speech) - 1) + [True]
+    assert not due or whole or len(speech) > 1
+    assert not model.tts_speech_token_dict and not model.hift_cache_dict
+
+
 @pytest.mark.parametrize('stream', [False, True])
 def test_tts_end_to_end(configs, monkeypatch, stream):
     model = build(configs, monkeypatch, str(GPU))
@@ -126,13 +151,14 @@ def test_fixed_shapes_keep_output(configs, monkeypatch):
     assert (results[0][1] - results[1][1]).abs()[:, :, :-10].mean() < 0.05
 
 
-def test_openvino_matches_torch(configs, monkeypatch, tmp_path):
+@pytest.mark.parametrize('weights', ['int8', 'f16'])
+def test_openvino_matches_torch(configs, monkeypatch, tmp_path, weights):
     pytest.importorskip('openvino')
     from cosyvoice.utils.openvino_backend import use_openvino
     model = build(configs, monkeypatch, 'cpu')
     # use_openvino removes layers, the other tests still need them
     converted = build({k: copy.deepcopy(configs[k]) for k in ['llm', 'flow', 'hift']}, monkeypatch, 'cpu')
-    use_openvino(converted, str(tmp_path), 'CPU')
+    use_openvino(converted, str(tmp_path), 'CPU', weights)
     xs = torch.randn(1, 20, 896, generator=torch.Generator().manual_seed(0)) * 0.02
     # twice, the second sequence must not see the first one's cache
     for _ in range(2):
@@ -142,14 +168,20 @@ def test_openvino_matches_torch(configs, monkeypatch, tmp_path):
             for part in [xs[:, :15], *xs[:, 15:].split(1, dim=1)]:
                 y, cache = model.llm.llm.forward_one_step(part, torch.ones(1, part.shape[1], part.shape[1], dtype=torch.bool), cache)
                 expected = model.llm.llm_decoder(y[:, -1]).log_softmax(-1)
-                assert torch.allclose(converted.llm.openvino.step(part), expected, atol=1e-2)
+                assert torch.allclose(converted.llm.openvino.step(part), expected, atol=1e-2 if weights == 'f16' else 0.2)
     from cosyvoice.utils.openvino_backend import warm_up
     warm_up(converted, 30, 64)
     for pad in [False, True]:
-        converted.flow.pad_lengths = pad
+        converted.flow.pad_lengths = converted.hift.decode_spectrum.pad = pad
         difference = (mel_and_speech(model)[0] - mel_and_speech(converted)[0]).abs()
         # frames next to the padding differ a little
         assert difference[:, :, :-10].mean() < 0.05
+        mel = mel_and_speech(model)[0]
+        channels, frames = model.hift.istft_params['n_fft'] + 2, mel.shape[2]
+        source = torch.randn(1, channels, frames * 120 + 1, generator=torch.Generator().manual_seed(1)) * 0.1
+        with torch.inference_mode():
+            expected, spectrum = model.hift.decode_spectrum(mel, source), converted.hift.decode_spectrum(mel, source)
+        assert spectrum.shape == expected.shape and (spectrum - expected)[:, :, :-1200].abs().max() < 0.05
     speech = torch.concat([i['tts_speech'] for i in converted.tts(**inputs())], dim=1)
     assert speech.shape[1] > 0 and torch.isfinite(speech).all()
 
