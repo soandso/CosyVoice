@@ -92,8 +92,7 @@ details ol { list-style: decimal; padding-left: 1.5rem; margin-top: 1rem; }
 const $ = id => document.getElementById(id);
 const say = (message, bad = false) => { $('status').textContent = message; $('status').classList.toggle('bad', bad); };
 const KEEP = 20;
-// MP3 is about 6 times smaller, but not every built-in browser plays it
-const FORMAT = document.createElement('audio').canPlayType('audio/mpeg') ? 'mp3' : 'wav';
+const RATE = 24000;
 // crypto.randomUUID is missing on plain http pages
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 
@@ -114,14 +113,7 @@ function splitText(text) {
   return pieces.map(piece => piece.trim()).filter(piece => /[\p{L}\p{N}]/u.test(piece));
 }
 
-/** Join the pieces into one WAV, for replay and download. */
-async function joinPieces(blobs) {
-  const rate = 24000, decoder = new OfflineAudioContext(1, 1, rate), parts = [];
-  for (const blob of blobs) parts.push((await decoder.decodeAudioData(await blob.arrayBuffer())).getChannelData(0));
-  return toWav(parts, rate);
-}
-
-function toWav(parts, rate = 24000) {
+function toWav(parts, rate = RATE) {
   const count = parts.reduce((sum, part) => sum + part.length, 0);
   const view = new DataView(new ArrayBuffer(44 + count * 2));
   const word = (at, text) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
@@ -134,67 +126,72 @@ function toWav(parts, rate = 24000) {
   return new Blob([view], { type: 'audio/wav' });
 }
 
-/** A clip in the list that plays its pieces in order while more are being made. */
+/** A clip in the list that plays its speech while more is being made, then offers all of it for replay. */
 function newClip(text) {
-  const item = document.createElement('li'), line = document.createElement('p'), audio = document.createElement('audio');
-  const blobs = [];
-  let next = 0, idle = true, full = null, problem = '';
+  const item = document.createElement('li'), line = document.createElement('p'), pause = document.createElement('button');
+  const parts = [];
+  // phones allow sound only from a tap, so start this player while the tap still counts
+  const context = new AudioContext({ sampleRate: RATE });
+  let end = 0, playing = 0, finished = false, shown = false, paused = false, problem = '', odd = new Uint8Array(0);
   line.textContent = text;
   line.lang = 'zh-HK';
-  audio.controls = true;
-  item.append(line, audio);
-  const fail = message => { problem = message; say(message, true); };
+  pause.type = 'button';
+  pause.textContent = 'Pause';
+  pause.onclick = () => {
+    paused = !paused;
+    pause.textContent = paused ? 'Resume' : 'Pause';
+    if (paused) context.suspend(); else context.resume();
+  };
+  item.append(line, pause);
+  context.resume().catch(() => {});
 
-  const load = blob => {
-    if (audio.src) URL.revokeObjectURL(audio.src);
-    audio.src = URL.createObjectURL(blob);
+  const showWhole = () => {
+    if (shown || !finished || !parts.length) return;
+    shown = true;
+    const audio = document.createElement('audio'), link = document.createElement('a');
+    audio.controls = true;
+    audio.src = link.href = URL.createObjectURL(toWav(parts));
+    audio.onerror = () => say('Your browser could not play the audio (' + (audio.error.message || 'code ' + audio.error.code) + '). Try the download link.', true);
+    link.download = 'cantonese-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.wav';
+    link.textContent = 'Download';
+    pause.replaceWith(audio, link);
+    context.close();
   };
-  const advance = () => {
-    if (next < blobs.length) {
-      idle = false;
-      load(blobs[next++]);
-      audio.play().catch(error => {
-        if (error.name === 'NotAllowedError') fail('Ready. Your browser blocked automatic sound, so press play on the clip below.');
-      });
-    } else {
-      idle = true;
-      // everything was heard, so offer the whole clip for replay
-      if (full) { load(full); full = null; audio.onended = null; }
-    }
-  };
-  // phones allow sound only from a tap, so start this player with silence while the tap still counts
-  audio.src = URL.createObjectURL(toWav([new Float32Array(2400)]));
-  audio.play().catch(() => {});
-  audio.onended = advance;
-  audio.onplaying = () => { problem = ''; };
-  audio.onerror = () => fail('Your browser could not play the audio (' + (audio.error.message || 'code ' + audio.error.code) + '). Try the download link.');
 
   return {
     get problem() { return problem; },
-    add(blob) {
+    /** Add raw 16 bit samples, cut anywhere. */
+    add(bytes) {
+      const all = new Uint8Array(odd.length + bytes.length), count = all.length >> 1;
+      all.set(odd);
+      all.set(bytes, odd.length);
+      odd = all.slice(count * 2);
+      if (!count) return;
+      const view = new DataView(all.buffer), samples = new Float32Array(count);
+      for (let i = 0; i < count; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
+      parts.push(samples);
       if (!item.isConnected) $('clips').prepend(item);
       while ($('clips').children.length > KEEP) $('clips').lastChild.remove();
-      blobs.push(blob);
-      if (idle) advance();
-    },
-    async finish() {
-      if (!blobs.length) return;
-      const link = document.createElement('a');
-      let type = FORMAT;
-      full = blobs[0];
-      if (blobs.length > 1) {
-        try {
-          full = await joinPieces(blobs);
-          type = 'wav';
-        } catch (error) {
-          full = new Blob(blobs, { type: blobs[0].type });
-        }
+      if (context.state !== 'running' && !paused) {
+        problem = 'Your browser blocked automatic sound. Press play on the clip below when it is ready.';
+        say(problem);
       }
-      link.href = URL.createObjectURL(full);
-      link.download = 'cantonese-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.' + type;
-      link.textContent = 'Download';
-      item.append(link);
-      if (idle) advance();
+      const buffer = context.createBuffer(1, count, RATE), source = context.createBufferSource();
+      buffer.copyToChannel(samples, 0);
+      source.buffer = buffer;
+      source.connect(context.destination);
+      // each part starts exactly where the last one ends, or a moment from now when it came too late.
+      // The wait at the start hides delays later on, which added up to 0.75 s in long sentences on an A380
+      if (end < context.currentTime) end = context.currentTime + (text.length > 20 ? 0.8 : 0.2);
+      source.start(end);
+      end += buffer.duration;
+      playing += 1;
+      source.onended = () => { playing -= 1; if (!playing) showWhole(); };
+    },
+    finish() {
+      finished = true;
+      if (!parts.length) context.close();
+      else if (!playing || problem) showWhole();
     }
   };
 }
@@ -209,7 +206,7 @@ $('form').addEventListener('submit', async e => {
   const headers = token ? { Authorization: 'Bearer ' + token } : {};
   const speed = Number($('speed').value), seed = Number($('seed').value);
   const total = pieces.reduce((sum, piece) => sum + piece.length, 0), bar = $('bar'), clip = newClip(text);
-  let state = 'Making speech…', done = 0, shown = 0, current = null, busy = false;
+  let state = 'Making speech…', done = 0, shown = 0, current = null, busy = false, heard = 0;
   const update = () => { if (!clip.problem) say(state + ' ' + (shown ? Math.floor(shown * 100) + '% · ' : '') + seconds() + 's'); };
   const advance = value => { if (value > shown) bar.value = shown = value; };
   // without a value the bar shows that work goes on, but not how much
@@ -228,7 +225,7 @@ $('form').addEventListener('submit', async e => {
       // an answer that arrives after the speech is out of date
       if (piece !== current) return;
       piece.started = piece.started || now.state === 'working';
-      state = piece.started ? 'Making speech…' : 'Waiting for the server…';
+      state = piece.started ? (heard ? 'Speaking…' : 'Making speech…') : 'Waiting for the server…';
       advance((done + now.progress * piece.text.length) / total);
       update();
     } catch (error) {
@@ -240,8 +237,7 @@ $('form').addEventListener('submit', async e => {
   try {
     for (const piece of pieces) {
       current = { id: newId(), text: piece, started: false };
-      const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id: current.id, text: piece, speed, seed, format: FORMAT }) });
-      current = null;
+      const response = await fetch('tts', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ id: current.id, text: piece, speed, seed, stream: true }) });
       if (response.status === 401) {
         $('token-box').hidden = false;
         $('token').focus();
@@ -253,24 +249,26 @@ $('form').addEventListener('submit', async e => {
         break;
       }
       if (token) localStorage.setItem('yue-tts-token', token);
-      state = 'Downloading…';
-      update();
-      clip.add(await response.blob());
-      state = 'Making speech…';
+      const reader = response.body.getReader();
+      for (let part = await reader.read(); !part.done; part = await reader.read()) {
+        heard = heard || (Date.now() - start) / 1000;
+        clip.add(part.value);
+      }
+      current = null;
       done += piece.length;
       advance(done / total);
       update();
     }
   } catch (error) {
-    problem = done ? 'The connection to the speech server was lost.' : 'The speech server is not answering.';
+    problem = done || heard ? 'The connection to the speech server was lost.' : 'The speech server is not answering.';
   }
   current = null;
   clearInterval(timer);
   bar.hidden = true;
   $('speak').disabled = false;
   if (problem) say(problem, true);
-  else if (!clip.problem) say('Done in ' + seconds() + 's. If you hear nothing, press play on the clip below.');
-  await clip.finish();
+  else if (!clip.problem) say('Done in ' + seconds() + 's. The first words were ready after ' + heard.toFixed(1) + 's.');
+  clip.finish();
 });
 
 $('address').textContent = location.origin;

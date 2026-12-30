@@ -26,6 +26,9 @@ from cosyvoice.utils.common import TrtContextWrapper
 from cosyvoice.utils.device import get_device, autocast, new_stream_context, release_memory
 
 
+WHOLE = 'whole'  # see CosyVoice2Model.tts_parts
+
+
 class CosyVoiceModel:
 
     def __init__(self,
@@ -334,7 +337,11 @@ class CosyVoice2Model(CosyVoiceModel):
                                              embedding=embedding.to(self.device),
                                              streaming=stream,
                                              finalize=finalize)
-        tts_mel = tts_mel[:, :, token_offset * self.flow.token_mel_ratio:]
+        return self.mel2wav(tts_mel[:, :, token_offset * self.flow.token_mel_ratio:], uuid, finalize, speed)
+
+    def mel2wav(self, tts_mel, uuid, finalize, speed=1.0):
+        if speed != 1.0:
+            tts_mel = F.interpolate(tts_mel, size=int(tts_mel.shape[2] / speed), mode='linear')
         # append hift cache
         if self.hift_cache_dict[uuid] is not None:
             hift_cache_mel, hift_cache_source = self.hift_cache_dict[uuid]['mel'], self.hift_cache_dict[uuid]['source']
@@ -351,13 +358,67 @@ class CosyVoice2Model(CosyVoiceModel):
                                           'speech': tts_speech[:, -self.source_cache_len:]}
             tts_speech = tts_speech[:, :-self.source_cache_len]
         else:
-            if speed != 1.0:
-                assert self.hift_cache_dict[uuid] is None, 'speed change only support non-stream inference mode'
-                tts_mel = F.interpolate(tts_mel, size=int(tts_mel.shape[2] / speed), mode='linear')
             tts_speech, tts_source = self.hift.inference(speech_feat=tts_mel, cache_source=hift_cache_source)
             if self.hift_cache_dict[uuid] is not None:
                 tts_speech = fade_in_out(tts_speech, self.hift_cache_dict[uuid]['speech'], self.speech_window)
         return tts_speech
+
+    def tts_parts(self, due, text, prompt_text, flow_prompt_speech_token, prompt_speech_feat, llm_embedding, flow_embedding,
+                  llm_prompt_speech_token=torch.zeros(1, 0, dtype=torch.int32), speed=1.0, first_tokens=40, next_tokens=25, lookahead=12, context=50, **kwargs):
+        """Yield (speech, is_last) while the speech tokens are still coming in. due() tells whether the listener needs more speech now.
+
+        Send WHOLE after the first part to throw it away, and get everything from the start in one part.
+        Each part continues from the features of the last context tokens, as if they belonged to the voice recording, so the parts fit together.
+        """
+        this_uuid = str(uuid.uuid1())
+        with self.lock:
+            self.tts_speech_token_dict[this_uuid], self.llm_end_dict[this_uuid] = [], False
+            self.hift_cache_dict[this_uuid] = None
+        # NOTE the language model draws from the global random numbers in its thread. The vocoder must not, or the words would depend on timing
+        noise = self.hift.m_source.l_sin_gen
+        noise.generator = torch.Generator(self.device).manual_seed(0)
+        p, errors = self.start_token_job(self.llm_job, text, prompt_text, llm_prompt_speech_token, llm_embedding, this_uuid)
+        try:
+            done, voice_token, voice_feat = 0, flow_prompt_speech_token.to(self.device), prompt_speech_feat.to(self.device)
+            prompt_token, prompt_feat, said_token, said_feat = voice_token, voice_feat, voice_token[:, :0], voice_feat[:, :0]
+            whole, last = False, False
+            while not last:
+                last = self.llm_end_dict[this_uuid]
+                tokens = self.tts_speech_token_dict[this_uuid][done:]
+                if not last and (whole or len(tokens) < (next_tokens if done else first_tokens) + lookahead or not due()):
+                    time.sleep(0.02)
+                    continue
+                if last:
+                    self.finish_token_job(p, errors, this_uuid)
+                token = torch.tensor([tokens], dtype=torch.int32, device=self.device)
+                with autocast(self.device, self.fp16):
+                    # NOTE the tokens at the end only give the others their context, unless these are the last ones
+                    mel, _ = self.flow.inference(token=token, token_len=torch.tensor([token.shape[1]], dtype=torch.int32, device=self.device),
+                                                 prompt_token=prompt_token, prompt_token_len=torch.tensor([prompt_token.shape[1]], dtype=torch.int32, device=self.device),
+                                                 prompt_feat=prompt_feat, prompt_feat_len=torch.tensor([prompt_feat.shape[1]], dtype=torch.int32, device=self.device),
+                                                 embedding=flow_embedding.to(self.device), streaming=False, finalize=True)
+                    if not last:
+                        token = token[:, :-lookahead]
+                        mel = mel[:, :, :-lookahead * self.flow.token_mel_ratio]
+                speech = self.mel2wav(mel, this_uuid, finalize=last, speed=speed)
+                if (yield speech.cpu(), last) == WHOLE and not last:
+                    whole, self.hift_cache_dict[this_uuid] = True, None
+                    yield None
+                    continue
+                done += token.shape[1]
+                # NOTE not everything said so far, or the parts of a long sentence would take longer and longer
+                said_token = torch.concat([said_token, token], dim=1)[:, -context:]
+                said_feat = torch.concat([said_feat, mel.transpose(1, 2).to(voice_feat)], dim=1)[:, -context * self.flow.token_mel_ratio:]
+                prompt_token, prompt_feat = torch.concat([voice_token, said_token], dim=1), torch.concat([voice_feat, said_feat], dim=1)
+        finally:
+            noise.generator = None
+            with self.lock:
+                self.tts_speech_token_dict.pop(this_uuid)
+            p.join()
+            with self.lock:
+                self.llm_end_dict.pop(this_uuid)
+                self.hift_cache_dict.pop(this_uuid)
+            release_memory(self.device)
 
     def tts(self, text=torch.zeros(1, 0, dtype=torch.int32), flow_embedding=torch.zeros(0, 192), llm_embedding=torch.zeros(0, 192),
             prompt_text=torch.zeros(1, 0, dtype=torch.int32),

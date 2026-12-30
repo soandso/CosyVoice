@@ -150,6 +150,7 @@ class MaskedDiffWithXvec(torch.nn.Module):
 
 class CausalMaskedDiffWithXvec(torch.nn.Module):
     pad_lengths = False  # set by the openvino backend on gpu
+    n_timesteps = 10
 
     def __init__(self,
                  input_size: int = 512,
@@ -283,7 +284,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             mask=mask.unsqueeze(1),
             spks=embedding,
             cond=conds,
-            n_timesteps=10,
+            n_timesteps=self.n_timesteps,
             streaming=streaming
         )
         feat = feat[:, :, mel_len1:mel_len1 + mel_len2]
