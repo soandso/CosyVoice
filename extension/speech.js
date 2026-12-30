@@ -48,16 +48,17 @@ async function requestProgress({ server, token }, id, signal) {
   }
 }
 
-async function requestSpeech({ server, token, speed }, text, signal, id) {
+/** Ask for speech and return the answer once it begins. A server that cannot stream sends an MP3 instead. */
+async function requestSpeech({ server, token, speed }, text, { signal, id, stream = false } = {}) {
   const headers = { 'Content-Type': 'application/json', ...authorization(token) };
   let response;
   try {
-    response = await fetch(server + '/tts', { method: 'POST', headers, body: JSON.stringify({ id, text, speed, format: 'mp3' }), signal });
+    response = await fetch(server + '/tts', { method: 'POST', headers, body: JSON.stringify({ id, text, speed, format: 'mp3', stream }), signal });
   } catch (error) {
     if (error.name === 'AbortError') throw error;
     throw new Error('the speech server is not answering');
   }
   if (response.status === 401) throw new Error('the access token is missing or wrong');
   if (!response.ok) throw new Error((await response.text()).slice(0, 200));
-  return response.blob();
+  return response;
 }

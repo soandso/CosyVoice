@@ -20,7 +20,7 @@ Download the extension again, replace the files in the folder with the new ones,
 - Click the toolbar icon to stop too. When nothing is playing, the icon opens the settings.
 - The icon shows `…` while speech is being made, `▶` while it plays, `Ⅱ` when it is paused and `!` if something went wrong. Point at the icon to read the reason.
 
-Long selections are made sentence by sentence, so speech starts before all of it is ready. The server sends sound only, so the extension works out the time of each word from the pauses and the number of syllables. The mark can be a little early or late.
+Long selections are made sentence by sentence, so speech starts before all of it is ready. A server that can send speech while it is being made is played as the sound arrives, an older one after each sentence. The server sends sound only, so the extension works out the time of each word from the pauses and the number of syllables. The mark can be a little early or late.
 
 Chrome does not let extensions add anything to its own pages, such as `chrome://` pages and the Chrome Web Store. There you hear the speech without the box. If you go to another page, the speech goes on and the box goes away.
 

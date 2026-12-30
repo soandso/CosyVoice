@@ -42,10 +42,24 @@ function findSpeech(samples, rate) {
   return stretches;
 }
 
-/** Return the second at which each word starts. */
-function timeWords(words, samples, rate) {
-  const speech = findSpeech(samples, rate), sounding = speech.reduce((sum, [start, end]) => sum + end - start, 0);
-  const total = words.reduce((sum, word) => sum + word.syllables, 0);
+const countAll = words => words.reduce((sum, word) => sum + word.syllables, 0);
+const soundLength = speech => speech.reduce((sum, [start, end]) => sum + end - start, 0);
+
+/** Return the seconds of sound that one syllable takes in a whole clip, or 0. */
+function measurePace(words, samples, rate) {
+  return soundLength(findSpeech(samples, rate)) / (countAll(words) || Infinity);
+}
+
+/** Return the second at which each word starts. While the clip is still being made, pass how long a syllable usually takes. */
+function timeWords(words, samples, rate, usualPace = 0) {
+  const speech = findSpeech(samples, rate), total = countAll(words), missing = total * usualPace - soundLength(speech);
+  if (missing > 0 && speech.length) {
+    // carry on where the sound ends for now
+    const made = samples.length / rate, last = speech.at(-1);
+    if (made - last[1] < PAUSE) last[1] += missing;
+    else speech.push([made, made + missing]);
+  }
+  const sounding = soundLength(speech);
   if (!total || !sounding) return words.map(() => 0);
   // pauses[i] is how much sound comes before the pause after stretch i
   const pauses = [];

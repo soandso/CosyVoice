@@ -72,7 +72,7 @@
   for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, event => event.stopPropagation());
 
   const port = chrome.runtime.connect({ name: 'overlay' });
-  let pieces = [], now = null, received = 0, since = performance.now(), frame = 0, marked = null, letters = 0;
+  let pieces = [], now = null, received = 0, since = performance.now(), frame = 0, marked = null, letters = 0, latest = { index: -1, word: -1, time: 0 };
 
   function remove() {
     cancelAnimationFrame(frame);
@@ -116,13 +116,15 @@
     cancelAnimationFrame(frame);
     if (!now || !['playing', 'paused'].includes(now.state)) return;
     const { index, starts, state } = now;
-    const time = now.time + (state === 'playing' ? (performance.now() - received) / 1000 : 0);
+    // the mark waits when the sound does
+    const time = Math.min(now.time + (state === 'playing' ? (performance.now() - received) / 1000 : 0), now.until);
     let word = -1;
-    if (starts) starts.forEach((start, i) => { if (start <= time + 0.03 && pieces[index][i].spoken) word = i; });
-    // without times only the sentence can be followed
-    else word = pieces[index].length;
+    starts?.forEach((start, i) => { if (start <= time + 0.03 && pieces[index][i].spoken) word = i; });
+    // word times get better while more sound arrives, that must not move the mark back
+    if (index === latest.index && time > latest.time - 0.3) word = Math.max(word, latest.word);
+    latest = { index, word, time };
     mark(index, word, true);
-    const heard = word >= 0 && starts ? pieces[index][word].at : index ? pieces[index - 1].at(-1).at : 0;
+    const heard = word >= 0 ? pieces[index][word].at : index ? pieces[index - 1].at(-1).at : 0;
     fill.style.width = 100 * heard / letters + '%';
     if (state === 'playing') frame = requestAnimationFrame(follow);
   }
@@ -135,7 +137,7 @@
       const mine = load?.piece === index ? load : null, percent = Math.floor((mine?.progress || 0) * 100);
       status.textContent = (mine?.waiting ? 'Waiting for the server…' : 'Making speech…') + (percent ? ' ' + percent + '%' : '') + ' · ' + Math.round((performance.now() - since) / 1000) + 's' + count;
       fill.style.width = Math.max(percent, 2) + '%';
-    } else status.textContent = { playing: 'Speaking', paused: 'Paused', done: 'Finished', error: 'Error: ' + message }[state] + (state === 'done' || state === 'error' ? '' : count);
+    } else status.textContent = { playing: now.waiting ? 'Making more speech…' : 'Speaking', paused: 'Paused', done: 'Finished', error: 'Error: ' + message }[state] + (state === 'done' || state === 'error' ? '' : count);
   }
 
   function showState(message) {
