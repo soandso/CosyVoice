@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Speak Cantonese",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Speaks selected Chinese text in Cantonese using your own CosyVoice2-Yue server.",
   "minimum_chrome_version": "116",
-  "permissions": ["contextMenus", "offscreen", "storage"],
+  "permissions": ["activeTab", "contextMenus", "offscreen", "scripting", "storage"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
   "options_ui": { "page": "options.html", "open_in_tab": true },

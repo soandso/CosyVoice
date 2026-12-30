@@ -34,7 +34,8 @@ $('form').addEventListener('submit', async event => {
   $('save').disabled = true;
   say('Saved. Making a test clip…');
   try {
-    const audio = new Audio(URL.createObjectURL(await requestSpeech(settings, '你好，廣東話朗讀已經準備好。')));
+    const response = await requestSpeech(settings, '你好，廣東話朗讀已經準備好。');
+    const audio = new Audio(URL.createObjectURL(await response.blob()));
     await audio.play();
     say('Saved. You should hear a test clip.');
   } catch (error) {
