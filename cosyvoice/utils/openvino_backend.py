@@ -17,6 +17,7 @@ which is faster on cpu, and avoids a cost per operation that dominates on Arc A-
 import math
 import os
 import sys
+import threading
 
 import numpy as np
 import torch
@@ -28,6 +29,16 @@ from cosyvoice.utils.file_utils import logging
 FLOW_INPUTS = ['x', 'mask', 'mu', 't', 'spks', 'cond']
 # NOTE raise this when the conversion changes, so older converted files are not used
 VERSION = 1
+
+
+# NOTE one model at a time. On an A380, speech tokens differed from run to run while the flow ran in another thread, and some
+# sentences never ended. The card does one thing at a time anyway, so this costs next to nothing
+_device_lock = threading.Lock()
+
+
+def _infer(request, inputs):
+    with _device_lock:
+        return request.infer(inputs)
 
 
 class _LLM(torch.nn.Module):
@@ -142,7 +153,7 @@ class OpenVINOLLM:
     def step(self, xs):
         position_ids = np.arange(self.position, self.position + xs.shape[1])[None]
         self.position += xs.shape[1]
-        outs = self.request.infer({'inputs_embeds': xs.float().cpu().numpy(), 'position_ids': position_ids})
+        outs = _infer(self.request, {'inputs_embeds': xs.float().cpu().numpy(), 'position_ids': position_ids})
         return torch.from_numpy(outs['logp'].copy())
 
 
@@ -154,7 +165,7 @@ class OpenVINOEstimator(torch.nn.Module):
     def forward(self, x, mask, mu, t, spks, cond, streaming=False):
         assert streaming is False, 'the openvino flow does not support streaming'
         inputs = {name: value.float().cpu().numpy() for name, value in zip(FLOW_INPUTS, [x, mask, mu, t, spks, cond])}
-        return torch.from_numpy(self.request.infer(inputs)[0].copy()).to(x)
+        return torch.from_numpy(_infer(self.request, inputs)[0].copy()).to(x)
 
 
 class OpenVINOVocoder:
@@ -171,7 +182,7 @@ class OpenVINOVocoder:
             extra = round_up(frames, 128) - frames
             x = torch.nn.functional.pad(x, (0, extra), value=self.SILENCE)
             s_stft = torch.nn.functional.pad(s_stft, (0, extra * self.scale))
-        out = self.request.infer({'x': x.float().cpu().numpy(), 's_stft': s_stft.float().cpu().numpy()})[0]
+        out = _infer(self.request, {'x': x.float().cpu().numpy(), 's_stft': s_stft.float().cpu().numpy()})[0]
         return torch.from_numpy(out[:, :, :frames * self.scale + 1].copy()).to(x)
 
 

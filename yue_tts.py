@@ -23,6 +23,8 @@ CANTONESE_SCORE = 0.9
 SHORT_CLIP, SHORT_CLIP_TRIES = 1.0, 3
 # speech may be heard before all of a sentence is made, once this many seconds of its start sound Cantonese
 EARLY_CHECK = 1.2
+# a part this many times louder than the speech before it is noise. Noise reached 3 to 4 times, normal speech about 2
+TOO_LOUD = 2.7
 LEAD_IN = os.path.join(ROOT_DIR, 'asset/cantonese_lead_in.json')
 RESPELL = os.path.join(ROOT_DIR, 'asset/cantonese_respell.json')
 
@@ -96,6 +98,10 @@ class SilenceTrimmer:
         end = max(self.sent, end + pad if last else end)
         ready, self.sent = self.speech[self.sent: end], min(end, len(self.speech))
         return ready
+
+
+def loudness(speech):
+    return float((speech.astype('float64') ** 2).mean() ** 0.5) if len(speech) else 0.0
 
 
 class Listener:
@@ -269,7 +275,19 @@ class YueTTS:
                         logging.info('sentence of {} characters: {} tries, played early'.format(len(piece), done + 1))
                         yield start
                         for part, last in parts:
+                            if self.is_noise(part, trimmer.speech):
+                                break
                             yield trimmer.add(part, last)
+                        else:
+                            return
+                        # the same words again in one go, and on from where the good speech ended
+                        logging.warning('noise in a sentence of {} characters, making it again'.format(len(piece)))
+                        parts.close()
+                        set_all_random_seed((seed + attempt) % 2 ** 32)
+                        rest = self.speak_whole(text, voice, speed)[len(trimmer.speech):]
+                        if self.is_noise(rest, trimmer.speech) and check and check.score(rest, self.sample_rate) < 0.5:
+                            rest = rest[:0]
+                        yield trimmer.add(rest, last=True)
                         return
                     if not last:
                         # its start may be in Mandarin, so finish it and check all of it
@@ -279,8 +297,7 @@ class YueTTS:
                     parts.close()
                 speech = trim_silence(part, self.sample_rate)
             else:
-                outs = self.cosyvoice.inference_zero_shot(text, '', self.args.prompt_wav, zero_shot_spk_id=voice, speed=speed, text_frontend=False)
-                speech = np.concatenate([trim_silence(i['tts_speech'].squeeze(0).numpy(), self.sample_rate) for i in outs])
+                speech = trim_silence(self.speak_whole(text, voice, speed), self.sample_rate)
             done += 1
             if known is not None:
                 yield speech
@@ -299,6 +316,15 @@ class YueTTS:
         if len(self.best_tries) >= 10000:
             self.best_tries.clear()
         self.best_tries[piece, speed, seed] = attempt
+
+    def speak_whole(self, text, voice, speed):
+        import numpy as np
+        outs = self.cosyvoice.inference_zero_shot(text, '', self.args.prompt_wav, zero_shot_spk_id=voice, speed=speed, text_frontend=False)
+        return np.concatenate([i['tts_speech'].squeeze(0).numpy() for i in outs])
+
+    def is_noise(self, part, before):
+        # NOTE a language model that misses the end of a sentence goes on into loud noise, to its limit of about 0.8 s per character
+        return len(part) >= self.sample_rate / 2 and loudness(part) > TOO_LOUD * loudness(trim_silence(before, self.sample_rate))
 
     def speech_parts(self, text, voice, speed, listener):
         frontend = self.cosyvoice.frontend

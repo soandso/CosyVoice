@@ -72,6 +72,8 @@ With 8 bit weights for the language model, 5 flow steps and the vocoder on the c
 
 Send `"stream": true` to `/tts` to get the speech in parts, as raw samples (16 bit little endian, 24 kHz, mono). The web page does this. The first part is about 1.4 seconds long, and it is sent once it sounds Cantonese to the language check. If the check is unsure, the sentence is made in full and checked as before. A sentence that turns to Mandarin after its first part is not caught. In 162 test clips, checking only the first 1.3 seconds passed 0 of the 38 clips that fail the full check.
 
+On an A380 the first version of this sometimes ran on into loud noise, because the language model gave different results while the flow ran at the same time. Now only one model runs at a time. If a part is still much louder than the speech before it, the sentence is made again in one go and continues from there.
+
 When making the speech fails halfway, the answer ends without the usual end mark, so clients see a broken connection and not a short clip. To stop early, close the connection.
 
 ### Options

@@ -364,11 +364,11 @@ class CosyVoice2Model(CosyVoiceModel):
         return tts_speech
 
     def tts_parts(self, due, text, prompt_text, flow_prompt_speech_token, prompt_speech_feat, llm_embedding, flow_embedding,
-                  llm_prompt_speech_token=torch.zeros(1, 0, dtype=torch.int32), speed=1.0, first_tokens=40, next_tokens=25, lookahead=12, **kwargs):
+                  llm_prompt_speech_token=torch.zeros(1, 0, dtype=torch.int32), speed=1.0, first_tokens=40, next_tokens=25, lookahead=12, context=50, **kwargs):
         """Yield (speech, is_last) while the speech tokens are still coming in. due() tells whether the listener needs more speech now.
 
         Send WHOLE after the first part to throw it away, and get everything from the start in one part.
-        Each part continues from the features of the parts before it, as if they belonged to the voice recording, so the parts fit together.
+        Each part continues from the features of the last context tokens, as if they belonged to the voice recording, so the parts fit together.
         """
         this_uuid = str(uuid.uuid1())
         with self.lock:
@@ -379,7 +379,8 @@ class CosyVoice2Model(CosyVoiceModel):
         noise.generator = torch.Generator(self.device).manual_seed(0)
         p, errors = self.start_token_job(self.llm_job, text, prompt_text, llm_prompt_speech_token, llm_embedding, this_uuid)
         try:
-            done, prompt_token, prompt_feat = 0, flow_prompt_speech_token.to(self.device), prompt_speech_feat.to(self.device)
+            done, voice_token, voice_feat = 0, flow_prompt_speech_token.to(self.device), prompt_speech_feat.to(self.device)
+            prompt_token, prompt_feat, said_token, said_feat = voice_token, voice_feat, voice_token[:, :0], voice_feat[:, :0]
             whole, last = False, False
             while not last:
                 last = self.llm_end_dict[this_uuid]
@@ -404,12 +405,11 @@ class CosyVoice2Model(CosyVoiceModel):
                     whole, self.hift_cache_dict[this_uuid] = True, None
                     yield None
                     continue
-                if done:
-                    # NOTE every part does all of the sentence so far again, so many small ones would only fall further behind
-                    next_tokens *= 2
                 done += token.shape[1]
-                prompt_token = torch.concat([prompt_token, token], dim=1)
-                prompt_feat = torch.concat([prompt_feat, mel.transpose(1, 2).to(prompt_feat)], dim=1)
+                # NOTE not everything said so far, or the parts of a long sentence would take longer and longer
+                said_token = torch.concat([said_token, token], dim=1)[:, -context:]
+                said_feat = torch.concat([said_feat, mel.transpose(1, 2).to(voice_feat)], dim=1)[:, -context * self.flow.token_mel_ratio:]
+                prompt_token, prompt_feat = torch.concat([voice_token, said_token], dim=1), torch.concat([voice_feat, said_feat], dim=1)
         finally:
             noise.generator = None
             with self.lock:

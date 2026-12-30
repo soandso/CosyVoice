@@ -111,6 +111,24 @@ def test_speech_in_parts(configs, monkeypatch, due, whole):
     assert not model.tts_speech_token_dict and not model.hift_cache_dict
 
 
+def test_openvino_runs_one_model_at_a_time():
+    import threading
+    import time
+    from cosyvoice.utils.openvino_backend import _infer
+    running, most = [], []
+
+    class Request:
+        def infer(self, inputs):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.01)
+            running.pop()
+    threads = [threading.Thread(target=_infer, args=(Request(), {})) for _ in range(5)]
+    [i.start() for i in threads]
+    [i.join() for i in threads]
+    assert max(most) == 1
+
+
 @pytest.mark.parametrize('stream', [False, True])
 def test_tts_end_to_end(configs, monkeypatch, stream):
     model = build(configs, monkeypatch, str(GPU))
