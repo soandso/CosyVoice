@@ -126,8 +126,8 @@ async function fill() {
 
 /** Play the current piece, from the given word on. */
 function start() {
-  const { index, pieces, word } = job, { clip, starts } = pieces[index];
-  voice.play(clip, starts[word] || 0);
+  const { index, pieces, word } = job, { clip, starts, text } = pieces[index];
+  voice.play(clip, starts[word] || 0, text.length > 20);
   job.word = 0;
   resume();
 }
